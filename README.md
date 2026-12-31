@@ -1,13 +1,31 @@
-# 万象星球 3.0
+# 万象星球 · Living Planet 4.0
 
-运行 `build/LivingPlanet.exe` 直接游玩。操作见 [玩法说明](build/玩法说明.txt)。双击 `打开Godot工程.cmd` 启动工作区内的 Godot 4.8 标准版。工程位于 `game/project.godot`，使用 GDScript 和 Compatibility 渲染器。
+一款用 Godot 制作的低多边形 3D 星球沙盒。旋转星球、改变河道，或跟随一个居民，观察自由民聚集、建国、航海和分裂。世界生成时没有预设国家，也没有胜负条件。
+
+![跨海国家的全球版图](docs/realm.png)
+
+## 运行
+
+- 用 **Godot 4.8 标准版**打开 [game/project.godot](game/project.godot)，待资源导入后按 F5。在游戏窗口内 F5 是手动存档，F9 读档。Windows 下只有一个手动存档槽，位于 `%APPDATA%\LivingPlanet\planet.sav`。
+- Git 仓库包含源代码、美术生成逻辑、音频和测试。编辑器、导出模板、可执行文件、用户存档和本地测试输出不随源码分发。若在 Windows 下已将便携编辑器解压到 `engine/`，也可双击 `打开Godot工程.cmd`。
+- 已导出的本地版本可直接运行 `build/LivingPlanet.exe`。详见 [玩法说明](build/玩法说明.txt)。
+
+## 人口与跨海帝国
+
+试试「宜居大陆」、标准地图、种子 42、16 名自由居民。进入世界后按 Tab 加速。按 N 打开国家列表，可按人口、国土和陆块排序。点国名进入国家档案，再点「聚焦版图」。游戏中按 G 聚焦鼠标所在的国家或退出聚焦，用 Page Up 和 Page Down 依次查看该国各陆块。
+
+![人口瓶颈、领土与海外聚落](docs/capacity.png)
+
+- `game/demography.gd` 分别计算住房、土地与粮食能供养的人数，取最低值决定当下增长空间。争议地块只计入实际占有国，荒漠、山岩和沃土贡献不同。粮食估算结合储量、近期交付和农田生产能力。生育需要同一陆块上的两位成年居民及家用住房。资源短缺会抑制增长，吞并不会直接删掉超出承载量的居民。
+- `game/civilizations.gd` 结合治理技术、政体、领袖、补给、战争损失和扩张速度估算凝聚力。远方聚落可以自治。同一海外陆块上的自治聚落可能在持续失治后联合独立。
+- 新建港口和海外拓殖取决于人口、适宜海岸、木材、粮食与可用船员。国内迁居将实际居民运到人口稀少的海外港区，保留其原有身份。国家的人口、聚落数、港口数都没有固定上限。粮木仍由全国共享，世界人口预算见下表。陆块按陆地连通性区分，包含岛屿。
 
 ## 从散居到建国
 
 选「宜居大陆」、种子 42、标准地图、自由居民 96 人。进入世界后点击左上角「跟随一人」。按 N 查看各国档案，B、V 切换国界和外交连线，L 查看历史。「无人荒野」配合 7 键移民可以自己做聚居实验。
 
 - 开局在不同的宜居区散布独立个体，国籍均为 -1。每人携带口粮、饱腹度和定居进度。聚居判定每两秒进行一次，通过空间分区查询附近的人。相距五格内、含发起者至少四人，发起者积累五格进度后，进一步检查通行路径和可到达同一处的居民口粮。合计口粮达到人均一份，才能建营并创建国家。已存在的可达城镇可招纳附近居民，受住房和人口容量约束。
-- `game/civilizations.gd` 处理建国、领袖更替、文化、信仰、科研、外交、征兵、聚落易主与独立。国家与所属聚落分开计数。国家索引在消亡后保留供编年史引用。每局最多记录 2048 国。科技树现有十二项技术。单国自然繁衍上限 92 人，征服后可突破。
+- `game/civilizations.gd` 处理建国、领袖更替、文化、信仰、科研、外交、征兵、聚落易主与独立。国家与所属聚落分开计数。国家索引在消亡后保留供编年史引用。每局最多记录 2048 国。科技树现有十二项技术。
 - 设计参考了[《世界盒子》官方更新日志](https://www.superworldbox.com/changelog)里有关游民加入聚落、人口容量与开拓选址的描述。上述阈值、数值平衡和演化算法为本工程自行设计。
 
 ## 海洋
@@ -30,7 +48,7 @@
 
 - 国家维护居民索引，地表按区域索引游民、聚落与林木。固定时间步轮流更新居民、国家、政治与海港。每个居民仍有独立记录。地块归属与国界贴图根据受影响区域更新。
 - 高密度区域优先绘制被跟随的人物和重要岗位，按视距简化模型或抽样显示。高人口时每帧执行的模拟步数有限，实际倍率可能低于设定值。
-- `game/main.gd` 可读 1.0、2.0 和 3.0 存档。存档使用单槽。新版保存后需使用新版程序继续游玩。
+- `game/main.gd` 可读 1.0 至 4.0 的存档。存档使用单槽。新版保存后需使用新版程序继续游玩。
 
 ## 世界生成与模拟
 
@@ -40,7 +58,31 @@
 - `game/globe.gd` 实现经纬度和局部坐标转换。世界宽度可选 128、256、512 和 1024 格，高度为宽度的一半。`relief.gd` 在工作线程分块构建球面数据，`island.gd` 负责上传网格，`province.gdshader` 负责国界着色。地貌编辑只更新变化区块和接壤的侧面。`models.gd` 与 `game/art/` 负责批量绘制、增量更新、近远景树木与岩石模型和角色动作。镜头精度不会改变模拟结果。
 - `game/orbit.gd` 控制球面镜头。`game/hud.gd`、`atlas.gd`、`panels.gd`、`game/ui/` 负责游戏内交互和统计。`qa/score.py` 从零合成背景音乐与音效。运行游戏无需 Python。
 
-## 在工作区重新导出
+## 版本管理
+
+`main` 保存通过检查的版本，带注释的标签 `v3.0.0` 和 `v4.0.0` 分别对应航海与帝国版本。日常开发可用 `git switch -c feature/my-change` 创建分支，按系统分开提交，合并前运行下列测试。主要改动见 [更新记录](CHANGELOG.md)。
+
+## 测试
+
+在仓库根目录用 PowerShell 7 运行。默认使用 `engine/Godot_v4.8-stable_win64_console.exe`，也可以用 `-Godot` 指向自己的控制台版可执行文件。
+
+```powershell
+./tools/Test-Planet.ps1
+./tools/Test-Planet.ps1 -Godot godot -Extended
+./tools/Test-Planet.ps1 -Desktop
+```
+
+基础检查涵盖聚居、人口约束、跨海双亲、航线与迁居、自治分裂、自然增长和旧存档迁移。`-Extended` 增加多种子长期演化和巨型世界模拟。`-Desktop` 需要图形环境，运行真实的生成器、航海、国家界面和聚焦版图测试。测试日志和截图位于 `qa/`。图形测试使用独立临时存档，未附带的历史存档样本会跳过。
+
+复现实例可直接运行以下命令，四个参数依次为种子、初始人口、地图宽度和模拟秒数。
+
+```powershell
+godot --headless --path game --script ../qa/empire_world.gd -- 42 16 256 1200
+```
+
+## 导出 Windows 版本
+
+Windows 导出预设使用相对路径。请将匹配的 Godot 4.8 Windows x86-64 模板放在 `engine/templates/windows_release_x86_64.exe` 和 `engine/templates/windows_debug_x86_64.exe`。也可以在编辑器导出设置中清空自定义模板路径，改用本机安装的匹配模板。
 
 ```powershell
 $godot = ".\engine\Godot_v4.8-stable_win64_console.exe"
@@ -48,21 +90,4 @@ $godot = ".\engine\Godot_v4.8-stable_win64_console.exe"
 & $godot --headless --path game --export-release "Windows Desktop" ../build/LivingPlanet.exe
 ```
 
-Windows 64 位模板放在 `engine/templates`。导出预设使用相对于工程目录的路径。转移完整工程时保留目录结构。
-
-## 检查
-
-```powershell
-$godot = ".\engine\Godot_v4.8-stable_win64_console.exe"
-& $godot --headless --path game --script ../qa/settlement_rules.gd
-& $godot --headless --path game --script ../qa/politics_test.gd
-& $godot --headless --path game --script ../qa/sea_lanes.gd
-& $godot --headless --path game --script ../qa/voyages.gd
-& $godot --headless --path game --script ../qa/scale_v3_save.gd
-& $godot --path game --script ../qa/earth_check.gd
-& $godot --path game --script ../qa/fleet_ui_verify.gd
-& $godot --path game --script ../qa/expeditions.gd
-& $godot --path game --script ../qa/ocean_scale.gd
-```
-
-`sea_lanes.gd` 在可控的双岛环境核对航线、交易账目、移民身份、登陆与地形中断。`voyages.gd` 使用种子 42 的标准世界，96 名自由居民自然演化 700 秒，定期检查航线与乘员。`ocean_scale.gd` 使用种子 53201 的巨型地图，初始 4096 名自由居民，从零国家开始，记录满载时的帧率、模拟倍率及存档一致性。后四个测试使用独立的临时存档与图形窗口，截图保存在 qa 目录。
+导出的游戏内嵌 PCK。打包时保留 `build/` 中的说明和 Godot 许可文件。
