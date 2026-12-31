@@ -149,9 +149,13 @@ func _sample(s,ports:Dictionary,i:int,j:int,head:int,d:int):
 	if room<2:return
 	work.coast[key]=Vector2i(j,head)
 
-func advance(s,ports:Dictionary,budget:int) -> bool:
-	var w:int=s.SIZE
-	var h:PackedInt32Array=s.elevation
+# Only the worker touches the current survey and visit map while expanding
+# water. Port ownership and changes on land are resolved at the usual point
+# in the tick, in the original breadth-first order.
+var _contacts:=PackedInt32Array()
+
+func expand(h:PackedInt32Array,w:int,budget:int) -> void:
+	_contacts.clear()
 	var stop:int=work.head+budget
 	var limit:int=work.limit
 	var head:int=work.head
@@ -172,7 +176,8 @@ func advance(s,ports:Dictionary,budget:int) -> bool:
 			var slot:=((j>>_width_bits)&_side_mask)*(_side_mask+1)+(j&_side_mask)
 			if seen[slot]==_stamp:continue
 			if h[j]>0:
-				_sample(s,ports,i,j,head,d)
+				_contacts.append(head)
+				_contacts.append(j)
 			elif d<limit:
 				seen[slot]=_stamp
 				work.queue.append(j)
@@ -180,7 +185,17 @@ func advance(s,ports:Dictionary,budget:int) -> bool:
 				work.dist.append(d+1)
 		head+=1
 	work.head=head
-	return head>=work.queue.size()
+
+func collect(s,ports:Dictionary) -> bool:
+	for n in range(0,_contacts.size(),2):
+		var node:=_contacts[n]
+		_sample(s,ports,work.queue[node],_contacts[n+1],node,work.dist[node])
+	_contacts.clear()
+	return work.head>=work.queue.size()
+
+func advance(s,ports:Dictionary,budget:int) -> bool:
+	expand(s.elevation,s.SIZE,budget)
+	return collect(s,ports)
 
 func finish(s,ports:Dictionary):
 	var home:int=work.home

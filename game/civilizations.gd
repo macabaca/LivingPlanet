@@ -8,6 +8,7 @@ const COLORS := ["ec704e","4194da","cf9b26","68b963","a478de","d664a0","18aaa4",
 const RULE := ["氏族议会","世袭王国","商人共和","神权领地"]
 const FAITH := ["日轮教","林灵信仰","海神信仰","星辰教","先祖信仰","圣火教"]
 const TRAITS := ["好战","仁善","虔诚","远见","经商"]
+const ADMINISTRATION := ["文字","商路","城防","医学","星历"]
 const TREE := {"农耕":[], "木工":[], "灌溉":["农耕"], "冶铁":["木工"], "文字":["农耕"], "商路":["文字","木工"], "城防":["冶铁"], "医学":["灌溉","文字"], "星历":["文字","商路"], "造船":["木工"], "航海":["造船","文字"], "远洋":["航海","星历"]}
 
 # A state's budget is local. Uninhabited forest across a channel cannot
@@ -108,7 +109,7 @@ func _span(v:Dictionary,administration:int) -> int:
 
 func _administration(tech:Array) -> int:
 	var total:=0
-	for name in ["文字","商路","城防","医学","星历"]:
+	for name in ADMINISTRATION:
 		if name in tech: total+=1
 	return total
 
@@ -148,12 +149,6 @@ func _institutions(s,k:int,with_districts:bool) -> Dictionary:
 	if "造船" in tech: sea_power+=1
 	if "航海" in tech: sea_power+=2
 	if "远洋" in tech: sea_power+=3
-	if mapped and v.towns>1:
-		for at in s.navy.sites_for(k):
-			if not s.navy.ports.has(at):continue
-			var dock:Dictionary=s.navy.ports[at]
-			if dock.clan!=k or at<0 or at>=islands.size(): continue
-			if islands[at]>0: harbors[islands[at]]=true
 	var foreign:=0
 	var remote:=0
 	var self_rule:=0
@@ -164,6 +159,13 @@ func _institutions(s,k:int,with_districts:bool) -> Dictionary:
 		lands[land]=true
 		if hub==v.center: continue
 		var off:bool=land!=home
+		# A landlocked or single-continent state never needs a port census.
+		if off and foreign==0:
+			for at in s.navy.sites_for(k):
+				if not s.navy.ports.has(at):continue
+				var dock:Dictionary=s.navy.ports[at]
+				if dock.clan!=k or at<0 or at>=islands.size():continue
+				if islands[at]>0:harbors[islands[at]]=true
 		var d:int=s._distance_sq(v.center,hub)
 		var far:bool=d>span*span
 		var isolated:bool=off and (not harbors.has(home) or not harbors.has(land) or sea_power<3)
@@ -211,11 +213,10 @@ func _institutions(s,k:int,with_districts:bool) -> Dictionary:
 	if v.wood>=v.towns*3: score+=3
 	if v.hunger>0: distress+=mini(34,7+v.hunger*3)
 	if v.wood<=0: distress+=3
-	if pop>8 and s.has_method("capacity"):
-		var cap:Dictionary=s.capacity(k)
-		var shortage:=clampf(1.0-float(cap.limit)/pop,0.0,1.0)
+	if pop>8:
+		var shortage:=clampf(1.0-float(s._population.support(k,v))/pop,0.0,1.0)
 		distress+=roundi(23.0*shortage)
-		if shortage>0: distress+=mini(12,floori(cap.get("stress",0)*.25))
+		if shortage>0: distress+=mini(12,floori(v.get("stress",0)*.25))
 	# Widely spaced hamlets require enough residents to staff a council.
 	if v.towns>=3: distress+=clampi(21-roundi(4.0*pop/v.towns),0,17)
 	if not v.wars.is_empty(): distress+=8
@@ -643,7 +644,7 @@ func _battle(s,a:int,b:int,force:Array,enemy:Array) -> void:
 	var won: bool = guard.is_empty() or s._rng.randf() * (attack+defense) < attack
 	var casualty: Dictionary = guard if won else units.back()
 	if not casualty.is_empty():
-		var index: int = s.people.find(casualty)
+		var index: int = s._population.person_index(s.people,casualty)
 		if index >= 0:
 			var side: Dictionary = s.villages[casualty.clan]
 			side.deaths += 1
@@ -661,6 +662,9 @@ func _battle(s,a:int,b:int,force:Array,enemy:Array) -> void:
 	_transfer(s,b,a,district)
 
 func _religion(s,k:int,v:Dictionary,members:Array) -> void:
+	# Births, migration, conversion and death update converts. When the
+	# resident faith is unanimous there is no challenger or missionary work.
+	if v.converts==v.pop:return
 	var counts := {}
 	for p in members: counts[p.faith] = counts.get(p.faith,0)+1
 	v.converts = counts.get(v.faith,0)
@@ -710,7 +714,8 @@ func update(s) -> void:
 	for k in range(s._ticks%50,s.villages.size(),50):
 		var v: Dictionary = s.villages[k]
 		if v.pop==0: continue
-		_politics(s,k,v,s.members[k].values())
+		var need_roll:bool=v.leader_id==0 or s.elapsed>=v.term or v.converts!=v.pop
+		_politics(s,k,v,s.members[k].values() if need_roll else [])
 		if v.wars.is_empty(): continue
 		var b: int = v.wars.front()
 		if b < k: continue
