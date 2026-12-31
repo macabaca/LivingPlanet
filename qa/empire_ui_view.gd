@@ -29,6 +29,7 @@ func press(caption:String):
 	await process_frame
 func verify():
 	app=load("res://main.tscn").instantiate()
+	app.params.width=256
 	app.save_path="user://empire-view-%d"%Time.get_ticks_msec()
 	app.params.people=48
 	root.add_child(app)
@@ -58,6 +59,14 @@ func verify():
 	print(sim.villages[id].name,"  ",sim.civil.governance(sim,id),"  ",sim.capacity(id))
 	app.command("nation%d"%id)
 	await snap("profile")
+	await press("放大地图")
+	await snap("expanded")
+	await press("全球地图")
+	await snap("full")
+	await press("下一个")
+	await snap("select")
+	await press("国家全境")
+	await press("返回档案")
 	await press("全球地图")
 	await snap("globe")
 	await press("政务与科技")

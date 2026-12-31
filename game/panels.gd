@@ -49,6 +49,9 @@ var state_info := {}
 var capacities := {}
 var mapped_lands := {}
 var territory_chart: Control
+var chart_fields := {}
+var chart_state := {}
+var chart_open := false
 
 func _ready() -> void:
 	layer = 6
@@ -68,8 +71,14 @@ func _ready() -> void:
 	hide()
 
 func show_page(key: String, sim, history: Array, has_save: bool) -> void:
+	if is_instance_valid(territory_chart):
+		chart_state = {"center":territory_chart.middle,"span":territory_chart.span.x,"selection":territory_chart.selected}
 	territory_chart = null
+	if key!="nation%d"%dossier:
+		chart_open=false
+		chart_state.clear()
 	if sim!=world or key=="":
+		chart_fields.clear()
 		state_info.clear()
 		capacities.clear()
 		mapped_lands.clear()
@@ -187,7 +196,12 @@ func _button(key: String, caption: String, x: int, y: int, w: int, h: int, prima
 		elif key.begins_with("profile_"):
 			match key:
 				"profile_switch": policy_view = not policy_view
-				"profile_zoom": world_map = not world_map
+				"profile_zoom":
+					world_map = not world_map
+					b.text="国家全境" if world_map else "全球地图"
+					if territory_chart: territory_chart.reset_view(world_map)
+					return
+				"profile_detail": chart_open = not chart_open
 				"profile_filter":
 					overseas_only = not overseas_only
 					holdings_page = 0
@@ -652,6 +666,11 @@ func _nation(id: int) -> void:
 		holdings_page = 0
 		overseas_only = false
 		world_map = false
+		chart_open = false
+		chart_state.clear()
+	if chart_open and alive and not v.hubs.is_empty():
+		_atlas(id)
+		return
 	_sheet(1140,795,"国家档案","nations")
 	_button("profile_switch","人口与版图" if policy_view else "政务与科技",268,23,162,42,false,not alive)
 	var fleet_info := "航海志    %d 港   %d 船   ›" % [_ports_of(id), _ships_of(id)]
@@ -903,6 +922,80 @@ func _fleet() -> void:
 		_click(row,jump,933,0,106,52,"跟随  ›" if view_ships else "定位  ›")
 
 
+func _chart(id:int,x:int,y:int,w:int,h:int,large:bool) -> void:
+	territory_chart=TerritoryMap.new()
+	page.add_child(territory_chart)
+	territory_chart.position=Vector2(x,y)
+	territory_chart.size=Vector2(w,h)
+	territory_chart.setup(world,id,bold,world_map,chart_fields,large)
+	territory_chart.locate.connect(func(cell): action.emit("hub%d"%cell))
+	if not chart_state.is_empty():
+		territory_chart._view(chart_state.center,chart_state.span)
+		if large and chart_state.selection>=0:
+			territory_chart.select(chart_state.selection)
+
+func _chart_legend(parent:Control, x:int, y:int, row:bool) -> void:
+	for i in 5:
+		var left := x+((100*i) if row else 0)
+		var top := y+(0 if row else 36*i)
+		if i==0:
+			_sprite(parent,"nations",left-2,top+3,26)
+		else:
+			var color:Color = [GOLD,CREAM,TerritoryMap.HOME,TerritoryMap.OTHER,TerritoryMap.FREE][i]
+			_box(parent,left+2,top+9,14 if i==1 else 19,14,color,7 if i==1 else 4)
+		_text(parent,["首都","聚落","本国","他国","无主地"][i],left+33,top,80,31,16,CREAM)
+
+func _atlas(id:int) -> void:
+	_sheet(1190,812,"领土地图","borders")
+	_arms(page,id,244,20,50)
+	_fit(page,_flag_name(id),306,21,225,46,22,CREAM,true)
+	var regional := _button("","国家全境",567,23,136,42)
+	var globe := _button("","全球地图",718,23,136,42)
+	_button("profile_detail","返回档案",869,23,144,42)
+	_box(page,29,99,1132,572,NIGHT,12)
+	_chart(id,35,105,1120,560,true)
+	_chart_legend(page,36,682,true)
+	_text(page,"滚轮缩放，拖动平移，点击标记选择聚落",553,678,330,39,16,SOFT)
+	var minus := _button("","−",942,680,54,36)
+	var zoom_info := _text(page,"",997,678,101,38,17,MINT,true,true)
+	var plus := _button("","＋",1099,680,58,36)
+	var measure := func(factor:float):
+		zoom_info.text="%.1f×"%factor
+		minus.disabled = factor<=1.001
+		plus.disabled = territory_chart.span.x<=16.
+	territory_chart.zoom_changed.connect(measure)
+	measure.call(world.SIZE/territory_chart.span.x)
+	regional.pressed.connect(func(): territory_chart.reset_view(false))
+	globe.pressed.connect(func(): territory_chart.reset_view(true))
+	minus.pressed.connect(func(): territory_chart.zoom(1./1.5))
+	plus.pressed.connect(func(): territory_chart.zoom(1.5))
+	var footer := _box(page,31,728,1128,63,NIGHT,13)
+	_sprite(footer,"pin",18,14,34)
+	var name_label := _text(footer,"",65,8,141,46,20,GOLD,true)
+	var address := _text(footer,"",213,8,369,46,17,SOFT)
+	var position_label := _text(footer,"",586,8,110,46,16,CREAM,true,true)
+	var prev := _button("","上一个",737,739,106,42)
+	var next := _button("","下一个",856,739,106,42)
+	var locate := _button("","定位到星球",977,739,166,42,true)
+	var hubs:PackedInt32Array = territory_chart.locations
+	var update := func(index:int):
+		if index<0 or index>=hubs.size():return
+		var at := hubs[index]
+		var civil = world.get("civil")
+		var autonomous: bool = civil!=null and civil.has_method("autonomous") and civil.autonomous(world,id,at)
+		name_label.text="首都" if at==territory_chart.capital else "聚落 %d"%(index+1)
+		var land := _land_index()
+		var overseas:bool=at<land.size() and territory_chart.capital>=0 and land[territory_chart.capital]!=land[at]
+		address.text="%s    ·    %s    ·    坐标  %s"%["海外" if overseas else "本土","自治" if autonomous else "直辖",_coord(at)]
+		position_label.text="%d / %d"%[index+1,hubs.size()]
+	territory_chart.selection.connect(update)
+	territory_chart.select(maxi(0,territory_chart.selected))
+	prev.disabled=hubs.size()<2
+	next.disabled=prev.disabled
+	prev.pressed.connect(func(): territory_chart.select(posmod(territory_chart.selected-1,hubs.size()),true))
+	next.pressed.connect(func(): territory_chart.select(posmod(territory_chart.selected+1,hubs.size()),true))
+	locate.pressed.connect(func(): action.emit("hub%d"%hubs[territory_chart.selected]))
+
 func _realm(id:int, hero:Control) -> void:
 	var v = world.villages[id]
 	var cap := _capacity(id)
@@ -917,18 +1010,17 @@ func _realm(id:int, hero:Control) -> void:
 		_text(hero,["人口","承载人数","领土格数","聚落","陆块","自治聚落"][i],x,14,114,34,16,SOFT,true,true)
 		_text(hero,str(nation_data[i]),x,47,114,48,25,tone,true,true)
 	_text(page,"领土分布",34,224,136,49,20,MINT,true)
-	_text(page,"星标为首都，点击标记定位",144,224,212,49,15,SOFT)
-	_button("profile_zoom","局部地图" if world_map else "全球地图",373,231,118,37)
-	_button("realm%d"%id,"聚焦版图",502,231,134,37)
-	_box(page,32,277,605,217,NIGHT,13)
-	if not v.hubs.is_empty() and world.get("elevation")!=null:
-		territory_chart=TerritoryMap.new()
-		page.add_child(territory_chart)
-		territory_chart.position=Vector2(38,283)
-		territory_chart.size=Vector2(593,205)
-		territory_chart.clip_contents=true
-		territory_chart.setup(world,id,bold,world_map)
-		territory_chart.locate.connect(func(cell): action.emit("hub%d"%cell))
+	var chartable:bool=not v.hubs.is_empty() and world.get("elevation")!=null
+	_button("profile_zoom","国家全境" if world_map else "全球地图",153,231,135,37,false,not chartable)
+	_button("realm%d"%id,"聚焦版图",301,231,138,37)
+	var detail := _button("profile_detail","    放大地图",452,231,184,37,false,not chartable)
+	_sprite(detail,"inspect",22,5,27)
+	detail.add_theme_color_override("font_color",GOLD)
+	var chart_frame := _box(page,32,277,605,217,NIGHT,13)
+	if chartable:
+		_chart(id,38,283,410,205,false)
+		_chart_legend(chart_frame,444,5,false)
+		_text(chart_frame,"点标记定位",444,182,127,27,14,SOFT)
 	else:
 		_text(page,"暂无定居点",34,324,601,115,18,SOFT,true,true)
 
@@ -938,7 +1030,7 @@ func _realm(id:int, hero:Control) -> void:
 	var margins := [cap.housing,cap.land,cap.food]
 	var ceiling := maxi(1,maxi(v.pop,margins.max()))
 	for i in 3:
-		var y := 12+48*i
+		var y := 6+42*i
 		var n: int = margins[i]
 		var color := CURVES[0] if n<v.pop else GOLD if n==cap.limit else MINT
 		_sprite(carrying,["house","borders","food"][i],17,y+7,30)
@@ -947,11 +1039,20 @@ func _realm(id:int, hero:Control) -> void:
 		var x := 107+roundi(230.*v.pop/ceiling)
 		_box(carrying,x-1,y+12,3,20,CREAM,1)
 		_text(carrying,"%d 人"%n,344,y+1,92,40,16,color,true).horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
-	_box(carrying,18,158,417,1,EDGE,0)
-	_text(carrying,"白线为当前人口",19,164,198,42,15,SOFT)
+	_box(carrying,18,137,417,1,EDGE,0)
+	_text(carrying,"白线为当前人口",19,143,198,31,15,SOFT)
 	var remaining: int = cap.limit-v.pop
 	var report := ("超出承载 %d 人"%-remaining) if remaining<0 else "国内余量 %d 人"%remaining
-	_text(carrying,report,204,164,231,42,17,CURVES[0] if remaining<0 else MINT,true).horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+	_text(carrying,report,204,143,231,31,17,CURVES[0] if remaining<0 else MINT,true).horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+	var pressure := int(cap.get("stress",0))
+	var losses := int(cap.get("losses",0))
+	var warning := "持续超载会导致人口回落"
+	if remaining<0:
+		warning = "已超载 %d 秒，满 30 秒人口开始回落"%pressure if pressure<30 else "持续超载 %d 秒，人口逐步回落"%pressure
+		if cap.reason=="饥荒":warning="饥荒可能提前导致减员，已超载 %d 秒"%pressure
+	elif cap.has("build_limit"): warning="建筑上限 %d 座     聚落上限 %d 处"%[cap.build_limit,cap.town_limit]
+	if losses>0: warning+="    累计损失 %d 人"%losses
+	_fit(carrying,warning,19,175,418,32,15,GOLD if remaining<0 else SOFT)
 
 	_text(page,"聚落名录",34,497,130,55,20,MINT,true)
 	var land := _land_index()
