@@ -5,7 +5,6 @@ const Eco = preload("res://art/ecosystems.gd")
 const Fleet = preload("res://art/fleet.gd")
 const Globe = preload("res://globe.gd")
 var N: int = 256
-const STEP := 0.38
 const PINE := 0
 const ROCK := 4
 const GRASS := 5
@@ -292,7 +291,11 @@ func _plant(biome: int, level: int, roll: int) -> int:
 var biomes := PackedByteArray()
 var rivers := PackedInt32Array()
 var original := PackedInt32Array()
-var _occupied: Array[Array] = []
+# Only resident sectors need a list of assets. Keeping one Array per
+# 16x16 square used to duplicate the whole forest before the first frame.
+var _occupied := {}
+var _sector_queue := PackedInt32Array()
+var _queue_position := 0
 
 func set_view(focus: Vector2, distance: float) -> void:
 	# A paused camera may reveal a different subset of a dense population.
@@ -313,57 +316,71 @@ func _partition() -> void:
 	_loaded.clear()
 	_zones.clear()
 	_occupied.clear()
+	_sector_queue.clear()
+	_queue_position=0
 	if not _stream: return
 	for z in range(0,Globe.H,EDGE):
 		for x in range(0,N,EDGE):
 			_zones.append(Globe.normal(x+7.5,z+7.5))
-			_occupied.append([])
-	var objects: PackedInt32Array = _world.objects
-	for i in objects.size():
-		if objects[i]!=0: _occupied[_sector(i)].append(i)
 	_view_dirty = true
 
-# A fast zoom can cross several detail bands in a single second. Spend a
-# bounded amount of time each frame replacing sectors, loading the focus first.
-func _sync_view(complete := false) -> void:
-	var begin := Time.get_ticks_usec()
-	_view_dirty = false
-	_seen_direction = _normal
-	_seen_dist = _distance
+func _queue_view() -> void:
+	_view_dirty=false
+	_seen_direction=_normal
+	_seen_dist=_distance
+	_sector_queue.clear()
+	_queue_position=0
 	if N>=1024 and _distance>285.:
-		# Buildings are smaller than a pixel in orbit. The atlas supplies
-		# settlement markers and the terrain shader supplies forest cover.
 		for j in _loaded.keys(): _refresh_sector(j,-1)
-		_last=-1.
 		return
-	var radius: float = Globe.R
-	var horizon := radius*acos(radius/(radius+maxf(0.0,_distance)+4.0))
-	var reach := minf(1.27*_distance+13.0,horizon+12.0)
-	var threshold := cos(minf(PI,(reach+HALF_DIAG)/radius))
-	var unload := cos(minf(PI,(reach+HALF_DIAG+8.0)/radius))
-	_stride = 1 if _distance<87 else (2 if _distance<135 else (4 if _distance<227 else (8 if _distance<328 else 16)))
-	var grade := _stride if _far else 0
-	var tasks: Array[Array] = [[],[],[],[]]
-	var immediate := cos((HALF_DIAG+2.5)/radius)
-	for j in _zones.size():
-		var facing := _zones[j].dot(_normal)
-		var old: int = _loaded.get(j,-1)
-		if old==-1 and facing<threshold: continue
-		if old==grade and facing>unload: continue
-		if old==-1:
-			tasks[0 if facing>=immediate else 1].append(j)
-		elif facing<threshold:
-			tasks[2].append(j)
-		else:
-			tasks[0 if facing>=immediate else 3].append(j)
-	for rank in tasks.size():
-		for j in tasks[rank]:
-			if not complete and rank>0 and Time.get_ticks_usec()-begin>3000:
-				_view_dirty = true
-				_last = -1
-				return
-			_refresh_sector(j,-1 if rank==2 else grade)
-	_last = -1
+	var radius:float=Globe.R
+	var horizon:=radius*acos(radius/(radius+maxf(0.,_distance)+4.))
+	var reach:=minf(1.27*_distance+13.,horizon+12.)+HALF_DIAG
+	var threshold:=cos(minf(PI,reach/radius))
+	var unload:=cos(minf(PI,(reach+8.)/radius))
+	_stride=1 if _distance<87 else (2 if _distance<135 else (4 if _distance<227 else (8 if _distance<328 else 16)))
+	var grade:=_stride if _far else 0
+	# Solve the visible spherical cap for each latitude. Limiting longitude
+	# this way also handles the seam and cameras looking down at either pole.
+	var columns:=N>>4
+	var x0:=floori((_focus.x+.5)/EDGE)
+	var top:=maxi(0,floori((_focus.y-reach)/EDGE))
+	var bottom:=mini((N>>5)-1,floori((_focus.y+reach+1.)/EDGE))
+	var equator:=sqrt(maxf(0.,1.-_normal.y*_normal.y))
+	var immediate:=cos((HALF_DIAG+2.5)/radius)
+	var nearby:=cos((HALF_DIAG+reach*.38)/radius)
+	var tasks:Array[Array]=[[],[],[],[]]
+	for j in _loaded:
+		var facing:=_zones[j].dot(_normal)
+		if facing<unload or (facing<threshold and _loaded[j]!=grade):
+			tasks[1].append(~j)
+	for row in range(top,bottom+1):
+		var north:=_zones[row*columns].y
+		var denom:=equator*sqrt(maxf(0.,1.-north*north))
+		var width:=columns>>1
+		if denom>.00001:
+			var extent:float=(threshold-_normal.y*north)/denom
+			width=mini(width,ceili(acos(clampf(extent,-1.,1.))*radius/EDGE)+1)
+		for offset in range(-width,mini(width+1,columns-width)):
+			var j:=row*columns+((x0+offset)&(columns-1))
+			var facing:=_zones[j].dot(_normal)
+			if facing<threshold or _loaded.get(j,-1)==grade:continue
+			tasks[0 if facing>=immediate else (2 if facing>=nearby else 3)].append(j)
+	for group in tasks:_sector_queue.append_array(PackedInt32Array(group))
+
+# Retain unfinished tasks between frames. Even a polar view cannot spend the
+# entire streaming budget finding the same sectors over and over.
+func _sync_view(complete:=false) -> void:
+	if _view_dirty: _queue_view()
+	var deadline:=Time.get_ticks_usec()+3000
+	var grade:=_stride if _far else 0
+	while _queue_position<_sector_queue.size():
+		var op:=_sector_queue[_queue_position]
+		_queue_position+=1
+		if op<0:_refresh_sector(~op,-1)
+		else:_refresh_sector(op,grade)
+		if not complete and Time.get_ticks_usec()>=deadline:break
+	_last=-1.
 
 func _refresh_sector(j: int, grade: int) -> void:
 	var old: int = _loaded.get(j,-1)
@@ -378,9 +395,18 @@ func _refresh_sector(j: int, grade: int) -> void:
 			if _cell_mesh[i]>=0: _remove(i)
 	if grade<0:
 		_loaded.erase(j)
+		_occupied.erase(j)
 		return
 	_loaded[j] = grade
-	if _far:
+	if grade>0:
+		if old<=0:
+			var objects:PackedInt32Array=_world.objects
+			var entries:=[]
+			for z in EDGE:
+				var row:=first+z*N
+				for i in range(row,row+EDGE):
+					if objects[i]!=0:entries.append(i)
+			_occupied[j]=entries
 		for i in _occupied[j]:
 			_make(i)
 	else:
@@ -463,16 +489,14 @@ func rebuild(sim) -> void:
 		for i in sim.dirty_cells:
 			if _stream:
 				var sector := _sector(i)
-				var entries := _occupied[sector]
-				if sim.objects[i]==0:
-					entries.erase(i)
-				elif not entries.has(i): entries.append(i)
-				if not _loaded.has(sector): continue
-				# A sector awaiting a detail change still has its old sparse
-				# occupancy index, which does not include meadow decorations.
-				if _loaded[sector]>0 and sim.objects[i]==0:
-					_remove(i)
-					continue
+				if not _loaded.has(sector):continue
+				if _loaded[sector]>0:
+					var entries:Array=_occupied[sector]
+					if sim.objects[i]==0:
+						entries.erase(i)
+						_remove(i)
+						continue
+					if not entries.has(i): entries.append(i)
 			_remove(i)
 			_make(i)
 		_sync_hubs()
@@ -493,7 +517,7 @@ func _make(i: int) -> void:
 	var biome := biomes[i] if i<biomes.size() else -1
 	if i<original.size() and original[i] != level:
 		biome = _world._biome(i)
-	var pos := Vector3(i%N,level*STEP,floorf(float(i)/N))
+	var pos := Vector3(i%N,Globe.surface(level,i),floorf(float(i)/N))
 	var clan: int = _world.owners[i]
 	var nation: Dictionary = _villages[clan] if clan >= 0 and clan < _villages.size() else {}
 	var scale_factor := 1.0
@@ -521,6 +545,10 @@ func _make(i: int) -> void:
 			scale_factor = 0.63+(rand%53)*0.014
 			if level == 1: scale_factor *= 0.6
 			jitter = 0.14
+			if level>=6:
+				jitter=0.
+				scale_factor*=.79
+				pos.y-=.21
 		3:
 			mesh_id = CROPS+int(_world._fields.get(i,100)>=100)
 		4:
@@ -549,7 +577,7 @@ func _make(i: int) -> void:
 		_mills[i] = xf
 
 func animate(sim, dt: float) -> void:
-	if _stream and _view_dirty:
+	if _stream and (_view_dirty or _queue_position<_sector_queue.size()):
 		_sync_view()
 		_upload()
 	var time: float = sim.elapsed + sim._carry
@@ -627,7 +655,9 @@ func _clear_selection() -> void:
 
 func _people(sim, dt: float, time: float) -> void:
 	var pop: int = sim.people.size()
-	var blend := 1.0 - exp(-(6.0 if pop>=1200 else (11.0 if pop>=320 else 18.0))*dt)
+	var rate:=6.0 if pop>=1200 else (11.0 if pop>=320 else 18.0)
+	if pop>=12000:rate=3.9 if pop>=24000 else 5.
+	var blend := 1.0 - exp(-rate*dt)
 	if pop < 320:
 		if _sampled: _clear_selection()
 		_last_track=tracked_id
@@ -697,7 +727,7 @@ func _people(sim, dt: float, time: float) -> void:
 			_actor(sim,p,0,blend,time)
 		elif p.get("aboard",0)<=0:
 			var cell:=posmod(roundi(p.x),N)+clampi(roundi(p.z),0,Globe.H-1)*N
-			var pos:=Vector3(p.x,maxf(Globe.SEA,sim.elevation[cell]*STEP),p.z)
+			var pos:=Vector3(p.x,maxf(Globe.SEA,Globe.surface(sim.elevation[cell],cell)),p.z)
 			var root := Globe.wrap_transform(Transform3D(Basis.IDENTITY,pos))
 			_groups[WALKER].append(root)
 			_tints[WALKER].append(_color(p.clan))
@@ -711,7 +741,7 @@ func _actor(sim, data: Dictionary, kind: int, blend: float, time: float) -> void
 	if _stream and not _loaded.has(_sector(cell)):
 		_poses.erase(id)
 		return
-	var target := Vector3(data.x,maxf(Globe.SEA-0.19,sim.elevation[cell]*STEP),data.z)
+	var target := Vector3(data.x,maxf(Globe.SEA-0.19,Globe.surface(sim.elevation[cell],cell)),data.z)
 	# Prevent workers at the depot and their cargo disappearing into the walls.
 	var chopping: bool = kind==0 and data.job=="tree" and sim.objects[cell]==1 and data.target==cell
 	var building: bool = kind==0 and data.job in ["house","pioneer"] and data.target==cell
@@ -736,7 +766,7 @@ func _actor(sim, data: Dictionary, kind: int, blend: float, time: float) -> void
 	if absf(state.pos.x-target.x) > N/2.0:
 		state.pos.x += signf(target.x-state.pos.x)*N
 	var delta: Vector3 = target-state.pos
-	var pos: Vector3 = state.pos.lerp(target,blend) if delta.length_squared()<4.0 else target
+	var pos: Vector3 = state.pos.lerp(target,blend) if delta.length_squared()<9.0 else target
 	var speed := clampf(Vector2(delta.x,delta.z).length()*13.0,0.0,1.0)
 	if chopping or building:
 		state.yaw = lerp_angle(state.yaw,2.39*id+PI,blend)
@@ -806,7 +836,7 @@ func _dock(i: int, port: Dictionary, sim) -> void:
 	_groups[PIER].append(pier)
 	_tints[PIER].append(_color(port.clan))
 	var foot := shore+direction*0.343
-	var start: Vector3 = Globe.normal(foot.x,foot.y)*(Globe.R+sim.elevation[i]*STEP+0.047)
+	var start: Vector3 = Globe.normal(foot.x,foot.y)*(Globe.R+Globe.surface(sim.elevation[i],i)+0.047)
 	var end := pier * Vector3(0,0.223,-0.172)
 	var z := end-start
 	var x := pier.basis.x

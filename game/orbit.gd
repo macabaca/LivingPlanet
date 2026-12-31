@@ -1,5 +1,7 @@
 extends Camera3D
 const G=preload("res://globe.gd")
+var terrain
+var pivot:=1.
 var HOME=133.
 var background:MeshInstance3D
 func configure():
@@ -54,20 +56,59 @@ func _ready():
 	sun.rotation=Vector3(-.75,-.57,0.)
 	orient()
 
+func _sample(x:int,z:int)->float:
+	var i:=clampi(z,0,G.H-1)*int(G.W)+posmod(x,G.W)
+	return maxf(1.,G.surface(terrain.elevation[i],i))
+
+func _altitude(point:Vector2)->float:
+	var x:=floori(point.x)
+	var z:=floori(point.y)
+	var u:=smoothstep(.04,.96,point.x-x)
+	var v:=smoothstep(.04,.96,point.y-z)
+	return lerpf(lerpf(_sample(x,z),_sample(x+1,z),u),lerpf(_sample(x,z+1),_sample(x+1,z+1),u),v)
+
 func orient():
 	near=clampf(distance*.008,.085,4.)
 	var axes=G.frame(focus.x,focus.y)
 	var inclination=tilt*(1.-smoothstep(11.,49.,distance))
-	var outward=axes.y*cos(inclination)+axes.z*sin(inclination)
-	var up=axes.y*sin(inclination)-axes.z*cos(inclination)
-	var origin=axes.y*(G.R+1.0)+outward*distance
+	pivot=1.
+	var rise:float=distance*cos(inclination)
+	var shift_z:float=distance*sin(inclination)
+	if terrain!=null and distance<96. and terrain.elevation.size()==G.W*G.H:
+		pivot=lerpf(_altitude(focus),1.,smoothstep(23.,96.,distance))
+		if distance<38.:
+			# Check the boom against the actual terrain and pitch toward the
+			# zenith if a ridge passes between the eye and the focal point.
+			var extra:=0.
+			for j in range(4,13):
+				var t:=float(j)/12.
+				var point:Vector2=G.coords((axes.y*(G.R+pivot+rise*t)+axes.z*shift_z*t).normalized())
+				var floor_y:=_altitude(point)
+				if j>=10:
+					for dx in range(-1,2):
+						for dz in range(-1,2):
+							var edge:=Vector2(roundf(point.x)+dx,roundf(point.y)+dz)
+							var gap:=maxf(absf(edge.x-point.x),absf(edge.y-point.y))
+							var falloff:=1.-smoothstep(.58,1.27,gap)
+							floor_y=maxf(floor_y,_sample(int(edge.x),int(edge.y))*falloff)
+				extra=maxf(extra,(floor_y+.94-pivot)/t-rise)
+			rise+=extra
+	var offset:Vector3=axes.y*rise+axes.z*shift_z
+	var outward:=offset.normalized()
+	var up:Vector3=outward.cross(axes.x)
+	var origin=axes.y*(G.R+pivot)+offset
 	var shift=225./get_viewport().get_visible_rect().size.y if preview else 0.
 	var turn=atan(shift*2.*tan(deg_to_rad(fov*.5)))
 	transform=Transform3D(Basis(axes.x,up,outward)*Basis(Vector3.UP,turn),origin)
 	sky.set_shader_parameter("offset_x",shift)
 	sky.set_shader_parameter("halo",clampf(.35*HOME/distance,.24,1.7))
 	sky.set_shader_parameter("drift",focus*.002)
-	sun.shadow_enabled=distance<215.
+	# Match the orbit shader as detailed terrain is streamed out. A
+	# whole hemisphere should not brighten suddenly at the LOD threshold.
+	var orbit:=smoothstep(68.,145.,distance) if G.W>=1024 else 0.
+	sun.light_energy=lerpf(.65,.22,orbit)
+	sun.shadow_opacity=1.-orbit
+	sun.shadow_enabled=distance<215. and orbit<1.
 	sun.directional_shadow_max_distance=clampf(distance*1.92,27.,HOME*1.85)
 
 func navigate(place:Vector2,alt:float):
@@ -85,7 +126,7 @@ func on_globe(m:Vector2):
 	var d=project_ray_normal(m)
 	var o=global_position
 	var b=o.dot(d)
-	var disc=b*b-o.length_squared()+pow(G.R+1.,2)
+	var disc=b*b-o.length_squared()+pow(G.R+pivot,2)
 	if disc<=0.: return Vector2.INF
 	return G.coords((o-d*(b+sqrt(disc))).normalized())
 

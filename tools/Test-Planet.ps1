@@ -29,16 +29,16 @@ function Invoke-PlanetTest {
     }
 }
 Invoke-PlanetTest 'import'
-foreach ($name in @('settlement_rules','demography_limits','demography_islands','overload_limits','frontier','sea_lanes','governance_tests','demography_growth','scale_v3_save')) {
+foreach ($name in @('settlement_rules','demography_limits','demography_islands','overload_limits','frontier','sea_lanes','governance_tests','demography_growth','scale_v3_save','atlas_runs','archive_layers','parallel_sim_contract')) {
     Invoke-PlanetTest $name
 }
 if ($Extended) {
-    foreach ($name in @('empire_world','politics_test','voyages','scale_v3_world')) {
+    foreach ($name in @('parallel_geo_reference','parallel_geo_cancel','parallel_geo_reroute','parallel_sim','parallel_sim_cities','empire_world','politics_test','voyages','scale_v3_world')) {
         Invoke-PlanetTest $name
     }
 }
 if ($Desktop) {
-    foreach ($name in @('earth_check','atlas_ui_verify','fleet_ui_verify','empire_ui_view','globe_empire')) {
+    foreach ($name in @('streaming_controls','peaks_check','earth_check','atlas_ui_verify','fleet_ui_verify','empire_ui_view','globe_empire')) {
         Invoke-PlanetTest $name -WithDisplay
     }
 }

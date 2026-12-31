@@ -89,7 +89,7 @@ var displays := {}
 var modes := []
 var scenes := []
 var widths := []
-const POPULATION := [0,16,48,96,192,384,768,1536,3072,4096]
+const POPULATION := [0,16,48,96,192,384,768,1536,3072,4096,6144,8192]
 const MAX_START := Sizes.MAX_START
 const CAPACITY := Sizes.BUDGET
 var wildlife: Button
@@ -101,6 +101,9 @@ var stat_labels := []
 var previews: Timer
 var values: Dictionary
 var status: Label
+var progress_track:Panel
+var progress_fill:Panel
+var progress_number:Label
 var getting_ready := false
 var scrubbing := false
 signal lens_changed(index:int)
@@ -249,9 +252,9 @@ func _build() -> void:
 	_icon(dice,"dice",18,8,30,30)
 	for i in WIDTHS.size():
 		var w: int = WIDTHS[i]
-		var option := _button("",24+i*148,167,140,52,_set_width.bind(w))
-		_label(option,Sizes.LABELS[i],0,1,140,24,16,CREAM,true,HORIZONTAL_ALIGNMENT_CENTER)
-		_label(option,"%d × %d" % [w,w >> 1],0,24,140,23,15,SOFT,true,HORIZONTAL_ALIGNMENT_CENTER)
+		var option := _button("",24+i*111,167,103,52,_set_width.bind(w))
+		_label(option,Sizes.LABELS[i],0,1,103,24,16,CREAM,true,HORIZONTAL_ALIGNMENT_CENTER)
+		_label(option,"%d × %d" % [w,w >> 1],0,24,103,23,14,SOFT,true,HORIZONTAL_ALIGNMENT_CENTER)
 		widths.append(option)
 	for i in PRESETS.size():
 		var card := _button("",24+i*111,229,103,76,_preset.bind(i))
@@ -269,6 +272,10 @@ func _build() -> void:
 		modes.append(_button(["自由居民","无人荒野","纯海洋"][i],24+i*148,648,140,40,_mode.bind(i)))
 	_slider(["people","初始人口",0.0,9.0,1.0,"pop"],693)
 	status = _label(panel,"",24,729,436,34,16,SOFT)
+	progress_number = _label(panel,"",396,729,64,34,16,MINT,true,HORIZONTAL_ALIGNMENT_RIGHT)
+	progress_track = _box(panel,24,762,436,4,DARK,2)
+	progress_fill = _box(progress_track,0,0,1,4,MINT,2)
+	progress_track.hide()
 	cancel_button = _button("返回上局",24,772,120,56,_send.bind("cancel"))
 	refresh_button = _button("刷新预览",24,772,151,56,_preview)
 	start_button = _button("进入世界    ›",188,772,272,56,_send.bind("start"),22,true)
@@ -342,6 +349,7 @@ func _layout() -> void:
 	caption.position = Vector2(roundf(body.size.x/2+225-387),body.size.y-76)
 
 func open(options: Dictionary, has_save: bool, can_cancel: bool) -> void:
+	clear_progress()
 	values = DEFAULT.duplicate()
 	values.merge(options,true)
 	if can_cancel and values.width not in WIDTHS: values.width=DEFAULT.width
@@ -488,7 +496,20 @@ func _reset() -> void:
 	_sync()
 	_schedule(0.08)
 
+func set_progress(stage:String, fraction:float) -> void:
+	if not active or not getting_ready or scrubbing or not previews.is_stopped():return
+	var value:=clampf(fraction,0.,.99)
+	progress_track.show()
+	progress_fill.size.x=maxf(1.,roundf(436.*value))
+	progress_number.text="%d%%"%roundi(100.*value)
+	status.text="%d × %d   ·   %s"%[values.width,values.width>>1,stage]
+
+func clear_progress() -> void:
+	progress_number.text=""
+	progress_track.hide()
+
 func _schedule(delay := 0.25) -> void:
+	clear_progress()
 	getting_ready = true
 	status.text = "等待生成预览…"
 	previews.stop()
@@ -507,6 +528,7 @@ func report(stats: Dictionary) -> void:
 	if not active:
 		return
 
+	clear_progress()
 	getting_ready = false
 	var amount := roundi(float(stats.land)*100)
 	var text := ["%d%%" % amount,"%d%%" % (100-amount),str(stats.rivers),str(stats.biomes),str(stats.people)]
@@ -528,5 +550,3 @@ func _send(key: String) -> void:
 	if key == "start" and getting_ready:
 		status.text = "正在创建世界，请稍候…"
 	action.emit(key,values.duplicate(true))
-
-

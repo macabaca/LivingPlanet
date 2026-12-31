@@ -47,12 +47,12 @@ func verify():
 	root.add_child(app)
 	await wait_gen()
 	var editor = app.creator
-	assert(editor.widths.size()==3 and editor.WIDTHS==[512,1024,2048])
-	for i in [0,1,2,0]:
+	assert(editor.widths.size()==4 and editor.WIDTHS==[512,1024,2048,4096])
+	for i in [0,1,2,3,0]:
 		click(editor.widths[i].get_global_rect().get_center())
 		var zone: Rect2 = editor.knobs.people.get_global_rect()
 		click(Vector2(zone.end.x-4,zone.get_center().y))
-		assert(editor.values.people==[1536,4096,4096][i])
+		assert(editor.values.people==[1536,4096,4096,8192][i])
 	print("PASS world size and starting population")
 	var slider:Rect2=editor.knobs.people.get_global_rect()
 	click(Vector2(slider.position.x+slider.size.x*.43,slider.get_center().y))

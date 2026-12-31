@@ -35,7 +35,7 @@ func _ready():
 	style.shadow_offset=Vector2(0,2)
 
 func ground(i:int)->Vector3:
-	return G.world(i,maxf(.11,game.sim.elevation[i]*G.STEP)+.04)
+	return G.world(i,maxf(.11,G.surface(game.sim.elevation[i],i))+.04)
 
 func feedback(cell:int,action:String):
 	effects.append([ground(cell),action,clock,game.radius])

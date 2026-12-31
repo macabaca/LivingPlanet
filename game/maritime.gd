@@ -87,15 +87,34 @@ func strike(s,i:int):
 		s.civil.record(s,[ports[i].clan],s.villages[ports[i].clan].name+"的港口遭雷击损毁")
 		_remove_port(i)
 
+var _inland:={}
+
 func prepare(s):
+	_inland.clear()
 	atlas.index_map(s.elevation,s.SIZE)
 	_rev=s.terrain_rev
 
 func _note(s,k:int,msg:String,b:=-1):
 	s.civil.record(s,[k,b] if b>=0 and b!=k else [k],s.villages[k].name+msg)
 
+func _near_sea(s,hub:int) -> bool:
+	# The walk below reaches at most 16 cells, plus one for the berth.
+	# A fast row scan saves hundreds of graph visits per inland town.
+	if _inland.has(hub): return false
+	var map:PackedInt32Array=s.elevation
+	var size:int=s.SIZE
+	var x:=hub%size
+	var z:=hub/size
+	for row in range(maxi(0,z-17),mini(s.ROWS,z+18)):
+		var start:=row*size
+		for col in range(x-17,x+18):
+			if map[start+(col&(size-1))]<=0: return true
+	_inland[hub]=true
+	return false
+
 func _shore(s,hub:int,k:int,local_ports:Array=[]) -> Vector2i:
 	var best:=Vector2i(-1,-1)
+	if not _near_sea(s,hub): return best
 	var score:=-10000
 	var q:=[hub]
 	var visited:={hub:true}
@@ -221,6 +240,7 @@ func _range(s,v:Dictionary)->int:
 
 func refresh_map(s):
 	if _rev==s.terrain_rev:return
+	_inland.clear()
 	prepare(s)
 	atlas.work={}
 	_first_survey.clear()
