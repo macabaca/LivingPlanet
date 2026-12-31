@@ -44,6 +44,8 @@ var waiting={}
 var launched={}
 var generated={}
 var build_thread:Thread
+var generation_job
+var next_generation_update:=0
 var starting=false
 var closing=false
 var realm_id=-1
@@ -56,6 +58,7 @@ var water_stamp=-1
 var params={"width":1024,"people":0,"seed":42,"land":.38,"scale":1.,"heights":1.,"heat":0.,"rain":1.,"rivers":1.,"trees":1.,"wildlife":true,"mode":"new"}
 var runoff_timer=0.
 const Geo=preload("res://geography.gd")
+const Archive=preload("res://planet_archive.gd")
 
 func _ready():
 	DisplayServer.window_set_min_size(Vector2i(1024,640))
@@ -83,6 +86,7 @@ func _ready():
 func finish():
 	if closing: return
 	closing=true
+	if generation_job:generation_job.cancel()
 	music.stop()
 	sfx.stop()
 	# Wait for a fresh frame before timing the audio driver's drain.
@@ -94,7 +98,7 @@ func finish():
 
 func _exit_tree():
 	if water_job and water_job.is_started(): water_job.wait_to_finish()
-	if build_thread and build_thread.is_started(): build_thread.wait_to_finish()
+	stop_generation()
 	music.stop()
 	sfx.stop()
 
@@ -139,6 +143,7 @@ func generator_action(key:String,opts:Dictionary):
 				return
 			waiting=opts.duplicate(true)
 			if not build_thread: begin_generation()
+			elif opts!=launched and generation_job:generation_job.cancel()
 		"load":
 			if not FileAccess.file_exists(save_path): return
 			load_game()
@@ -157,41 +162,69 @@ func generator_action(key:String,opts:Dictionary):
 			repaint()
 			refresh()
 
+func stop_generation():
+	if generation_job:generation_job.cancel()
+	if build_thread and build_thread.is_started():build_thread.wait_to_finish()
+	build_thread=null
+	generation_job=null
+	waiting={}
+
 func begin_generation():
 	launched=waiting
 	waiting={}
+	generation_job=Geo.new()
+	next_generation_update=0
 	build_thread=Thread.new()
-	if build_thread.start(build_new.bind(launched))!=OK:
+	if build_thread.start(build_new.bind(launched,generation_job))!=OK:
 		build_thread=null
-		publish_world(build_new(launched))
+		publish_world(build_new(launched,generation_job))
+		generation_job=null
 
-static func build_new(opts:Dictionary):
+static func build_new(opts:Dictionary,job=null):
 	var planet=preload("res://sim.gd").new()
 	if opts.mode=="ocean":
 		planet.new_ocean(opts.seed,opts)
 	else:
-		planet.new_world(opts.seed,true,opts.mode=="empty",opts)
+		planet.new_world(opts.seed,true,opts.mode=="empty",opts,job)
+	if job and job.is_cancelled():return []
 	var geometry=preload("res://relief.gd").new().prepare(planet)
+	if job and job.is_cancelled():return []
 	var kinds={}
 	var mouths=0
 	if not planet.geo.is_empty():
 		var climate:PackedByteArray=planet.geo.biomes
 		var rivers:PackedInt32Array=planet.geo.rivers
 		var heights:PackedInt32Array=planet.elevation
+		# Compute legend counts off the main thread without per-cell
+		# Dictionary lookups or a second pass over all terrain.
+		var present:=0
 		for i in heights.size():
-			if heights[i]>0: kinds[climate[i]]=true
-			var k=rivers[i]
+			if heights[i]>0: present|=1<<climate[i]
+			var k:=rivers[i]
 			if k>=0 and heights[k]<=0: mouths+=1
+		for zone in planet.BIOME_NAMES.size():
+			if present&(1<<zone):kinds[zone]=true
 	return [planet,geometry,{"land":planet.geo.get("land_ratio",0.),"rivers":mouths,"biomes":kinds.size(),"people":planet.people.size(),"nations":0}]
 
 func preview_tick(dt:float):
+	if build_thread and generation_job and Time.get_ticks_msec()>=next_generation_update:
+		next_generation_update=Time.get_ticks_msec()+90
+		if not generation_job.is_cancelled() and creator.values==launched:
+			var progress:Dictionary=generation_job.progress()
+			creator.set_progress(progress.stage,progress.fraction*.94)
 	if build_thread and not build_thread.is_alive():
 		var planet=build_thread.wait_to_finish()
 		build_thread=null
-		if waiting.is_empty() or waiting==launched:
+		var cancelled:bool=generation_job.is_cancelled()
+		generation_job=null
+		if not waiting.is_empty() and (cancelled or waiting!=launched):
+			begin_generation()
+		elif not cancelled and planet is Array and not planet.is_empty():
 			waiting={}
 			publish_world(planet)
-		else: begin_generation()
+		elif not cancelled:
+			creator.clear_progress()
+			creator.status.text="生成未完成，请调整地图参数后重试。"
 	cam.tick(dt,Vector2.ZERO)
 	land.detail(cam.focus,cam.distance)
 	land.advance(dt)
@@ -216,6 +249,7 @@ func set_metric(index:int):
 
 func setup_size():
 	G.configure(sim.SIZE)
+	cam.terrain=sim
 	cam.configure()
 	terrain_edits.clear()
 
@@ -277,8 +311,7 @@ func end_preview():
 	set_metric(0)
 	creator.active=false
 	creator.previews.stop()
-	if build_thread and build_thread.is_started(): build_thread.wait_to_finish()
-	build_thread=null
+	stop_generation()
 	previous_world=null
 	previewing=false
 	cam.preview=false
@@ -637,7 +670,9 @@ func actor_pos(actor:Dictionary)->Vector3:
 	var id:int=actor.id if actor.has("clan") else -actor.id-1
 	if models._poses.has(id):
 		return G.wrap(models._poses[id].pos+Vector3.UP*.45)
-	return G.wrap(Vector3(actor.x,1.7,actor.z))
+	var at:int=sim._cell(actor)
+	var ground:float=maxf(G.SEA,G.surface(sim.elevation[at],at)) if at>=0 and at<sim.CELLS else G.SEA
+	return G.wrap(Vector3(actor.x,ground+0.74,actor.z))
 
 func inspect(m:Vector2):
 	if realm_id>=0 and atlas.visible:
@@ -711,8 +746,17 @@ func track():
 		atlas.readiness=(ship.leg+(ship.progress if not ship.returning else -ship.progress))/maxf(1.,ship.path.size()-1)
 		if ship.returning:atlas.readiness=1.-atlas.readiness
 		return
-	for p in (sim.people if follow_id>0 else sim.animals):
-		if (p.id if follow_id>0 else -p.id-1)!=follow_id: continue
+	var group:Array=sim.people if follow_id>0 else sim.animals
+	# ID order is stable across deaths, immigration and boarding.
+	var wanted:int=follow_id if follow_id>0 else -follow_id-1
+	var low:=0
+	var high:=group.size()
+	while low<high:
+		var mid:=(low+high)>>1
+		if group[mid].id<wanted:low=mid+1
+		else:high=mid
+	if low<group.size() and group[low].id==wanted:
+		var p:Dictionary=group[low]
 		cam.target=Vector2(p.x,p.z)
 		atlas.tracked_pos=actor_pos(p)
 		atlas.settling=""
@@ -724,8 +768,9 @@ func track():
 			if p.clan<0:
 				var nearby=0
 				var at=sim._cell(p)
-				for candidate in sim.people:
-					if candidate.clan<0 and sim._distance_sq(sim._cell(candidate),at)<=25: nearby+=1
+				for sector in sim._around(at):
+					for candidate in sim._roam.get(sector,{}).values():
+						if sim._distance_sq(sim._cell(candidate),at)<=25: nearby+=1
 				var status="寻找同伴"
 				if p.peer>=0 and sim.objects[p.peer]==7: status="靠近聚落"
 				elif nearby>=4: status="准备定居" if p.provisions>0 else "采集食物"
@@ -773,20 +818,20 @@ func apply_water(data):
 	sim.geo=data
 	var now:PackedInt32Array=data.rivers
 	for i in before.size():
-		if before[i]!=now[i]: sim.dirty_cells.append(i)
+		if before[i]!=now[i]: sim.water_changed(i)
 	sim.object_rev+=1
 	land.streams(sim)
 
 func save_game():
 	flush_water()
 	sim.navy.refresh_map(sim)
-	var content={"format":5,"borders":borders,"routes":routes,"world":sim.dump(),"history":history,"focus":cam.focus,"distance":cam.distance,"tilt":cam.tilt,"speed":speed}
+	var content={"format":5,"borders":borders,"routes":routes,"world":sim.dump(false),"history":history,"focus":cam.focus,"distance":cam.distance,"tilt":cam.tilt,"speed":speed}
 	var temp=save_path+".tmp"
 	var f=FileAccess.open(temp,FileAccess.WRITE)
 	if f:
-		f.store_var(content)
+		var ok:=Archive.store(f,content,sim.SIZE>=4096)
 		f.flush()
-		var ok=f.get_error()==OK
+		ok=ok and f.get_error()==OK
 		f.close()
 		if ok and DirAccess.rename_absolute(temp,save_path)==OK:
 			sound("save")
@@ -797,15 +842,16 @@ func save_game():
 func load_game():
 	show_page("")
 	var f=FileAccess.open(save_path,FileAccess.READ)
-	var data=f.get_var(false) if f else null
+	var data=Archive.read(f) if f else null
+	if f:f.close()
 	var width=int(data.get("world",{}).get("settings",{}).get("width",256)) if data is Dictionary else 0
-	if typeof(data)!=TYPE_DICTIONARY or data.get("format") not in [2,3,4,5] or width not in preload("res://world_sizes.gd").LOADABLE or data.get("world",{}).get("elevation",[]).size()!=width*(width>>1):
+	if typeof(data)!=TYPE_DICTIONARY or data.get("format") not in [2,3,4,5,6] or width not in preload("res://world_sizes.gd").LOADABLE or data.get("world",{}).get("elevation",[]).size()!=width*(width>>1):
 		if previewing: creator.status.text="没有可用的存档"
 		else: hud.toast("没有可用的存档")
 		return
 	if previewing: end_preview()
 	if water_job: end_water()
-	sim.restore(data.world)
+	sim.restore(data.world,false)
 	setup_size()
 	borders=data.get("borders",true)
 	routes=data.get("routes",true)

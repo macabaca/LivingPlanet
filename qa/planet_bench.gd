@@ -39,13 +39,50 @@ func measure(key:String,distance:float,rate:float):
 	if OS.get_cmdline_user_args().has("shots"):
 		root.get_texture().get_image().save_png("res://../qa/test%d_%s.png"%[app.sim.SIZE,key])
 
+func signature():
+	var result:={}
+	var data:Dictionary=app.sim.dump(false)
+	for name in data:result[name]=hash(data[name])
+	result.map=hash(app.sim.territory)
+	return result
+
+func verify_archive() -> bool:
+	app.speed=0.
+	stage("save")
+	var begin:=Time.get_ticks_msec()
+	app.save_game()
+	if not FileAccess.file_exists(app.save_path):return false
+	var reader:=FileAccess.open(app.save_path,FileAccess.READ)
+	print("save_ms=",Time.get_ticks_msec()-begin," save_MiB=",reader.get_length()/1048576.)
+	reader.close()
+	var expected:Dictionary=signature()
+	var prior:PackedInt32Array=app.sim.territory.duplicate()
+	app.sim.step(.5)
+	stage("restore")
+	begin=Time.get_ticks_msec()
+	app.load_game()
+	print("load_ms=",Time.get_ticks_msec()-begin)
+	var observed:Dictionary=signature()
+	for key in expected:
+		if expected[key]!=observed[key]:printerr("FAIL different ",key)
+	if expected.map!=observed.map:
+		var changed:=0
+		for i in prior.size():
+			if prior[i]!=app.sim.territory[i]:
+				if changed<4:print("land mismatch ",i," ",prior[i]," -> ",app.sim.territory[i]," object ",app.sim.objects[i])
+				changed+=1
+		print("land differences ",changed)
+	DirAccess.remove_absolute(app.save_path)
+	print("roundtrip=",expected==observed)
+	return expected==observed
+
 func go():
 	var args=OS.get_cmdline_user_args()
 	app=load("res://main.tscn").instantiate()
 	app.params.width=int(args[0])
 	app.params.people=int(args[1])
 	app.params.seed=53201
-	app.save_path="user://benchmark-empty.sav"
+	app.save_path="user://benchmark-%d.sav"%Time.get_ticks_usec()
 	seconds=int(args[3])
 	started=Time.get_ticks_msec()
 	stage("generate")
@@ -57,16 +94,36 @@ func go():
 	app.speed=0.
 	await measure("open",app.cam.HOME,1.)
 	if int(args[2])>0:
+		app.speed=0.
 		stage("grow")
 		for i in range(0,int(args[2]),10):
-			app.sim.step(10.)
+			app.sim.step(mini(10,int(args[2])-i))
+			if i%60==0:print("growing elapsed=",app.sim.elapsed," people=",app.sim.people.size())
 			app.sync_view(0.)
 			await process_frame
 		app.cam.focus=app.origin_cell()
 		app.cam.target=app.cam.focus
+		var count:=0
+		var residents:=0
+		var overload:=0
+		var largest:=0
+		for k in app.sim.villages.size():
+			var village:Dictionary=app.sim.villages[k]
+			if village.pop==0:continue
+			count+=1
+			largest=maxi(largest,village.pop)
+			if app.sim.capacity(k).overload>0:overload+=1
+			residents+=village.pop
+		print("live=",count," settled=",residents," largest=",largest," over_capacity=",overload," ships=",app.sim.navy.ships.size())
 		await measure("populated",app.cam.HOME,1.)
 	await measure("street",20.,1.)
 	await measure("fast",app.cam.HOME,5.)
+	print("actor_batches=",app.sim.actor_batch.parallel_batches," max_shards=",app.sim.actor_batch.max_slices)
+	if "roundtrip" in args:
+		if not verify_archive():
+			printerr("FAIL save integrity")
+			quit(1)
+			return
 	stage("done")
 	app.speed=0.
-	quit()
+	app.finish()
