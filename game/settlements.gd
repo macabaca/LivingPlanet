@@ -229,7 +229,6 @@ func _prepare_old_site(i:int,s,hubs:Array,layouts:Array):
 	var c:Dictionary=sites[h]
 	_survey(s,h,c)
 	c.next=s._ticks+240+h%240
-	c.next_field=s._ticks+h%240
 	layouts[i]=Plan.new(s,h,c.tier)
 
 func commerce(h:int):
