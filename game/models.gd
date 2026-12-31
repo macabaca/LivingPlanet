@@ -1,5 +1,8 @@
 extends Node3D
 ## Render-only. The simulation owns positions, identities and inventories.
+const City=preload("res://art/cityscape.gd")
+var _walls=preload("res://ramparts.gd").new()
+var _urban
 const Art = preload("res://art/miniatures.gd")
 const Eco = preload("res://art/ecosystems.gd")
 const Fleet = preload("res://art/fleet.gd")
@@ -17,7 +20,12 @@ const BARN := 14
 const TOWER := 15
 const MILL := Eco.LIMIT
 const CAMP := MILL+1
-const SAILS := CAMP+1
+const MARKET:=CAMP+1
+const HALL:=MARKET+1
+const CASTLE:=HALL+1
+const ROW:=CASTLE+1
+const SPECIAL:=ROW+7
+const SAILS := SPECIAL+3
 const BANNER := SAILS+1
 const PERSON := BANNER+1
 const SOLDIER := PERSON+2
@@ -137,6 +145,13 @@ func _ready() -> void:
 	_add(TOWER+1,Art.fortress(),true)
 	_add(MILL,Art.windmill(Art.DYE),true)
 	_add(CAMP,Art.campsite(),true)
+	_add(MARKET,City.market(),true)
+	_add(HALL,City.hall(),true)
+	_add(CASTLE,City.castle(),true)
+	for j in 7:_add(ROW+j,City.homes(j),true)
+	for j in 3:_add(SPECIAL+j,City.landmark(j),true)
+	add_child(_walls)
+	_walls.setup(_enamel)
 	_add(SAILS,Art.sails(Art.DYE),true)
 	_add(FLAME,Art.flame())
 	var flame_mat := StandardMaterial3D.new()
@@ -426,7 +441,11 @@ func _residence(i: int, nation: Dictionary) -> int:
 		return LODGE
 	return HOME
 
-func _hub_mesh(nation: Dictionary) -> int:
+func _hub_mesh(nation:Dictionary,i:int=-1) -> int:
+	if _urban and _urban.sites.has(i):
+		var tier:int=_urban.sites[i].tier
+		if tier>0:return MARKET+tier-1
+		return CAMP if _urban.center(i,nation)=="营地" else MILL
 	if nation.has("farms") and _world.hub_type(nation)=="营地": return CAMP
 	return MILL
 
@@ -437,13 +456,15 @@ func _sync_hubs() -> void:
 	for i in _mills.keys():
 		var owner: int = _world.owners[i]
 		if owner<0 or owner>=_villages.size(): continue
-		if _cell_mesh[i] != _hub_mesh(_villages[owner]):
+		if _cell_mesh[i] != _hub_mesh(_villages[owner],i):
 			_remove(i)
 			_make(i)
 
 func rebuild(sim) -> void:
 	var full: bool = _world == null or sim.seed_value != _last_seed or sim.elapsed+sim._carry < _last or sim.objects.size()!=_cell_mesh.size() or sim.dirty_cells.has(-1)
 	_world = sim
+	_urban = sim.get("urban")
+	if full:_walls.field=-1
 	_navy = sim.get("navy")
 	var villages = sim.get("villages")
 	_villages = villages if villages is Array else []
@@ -511,6 +532,16 @@ func rebuild(sim) -> void:
 	_upload()
 	_last = -1.0
 
+func _in_town(i:int)->bool:
+	if not _urban or _world.territory[i]<0:return false
+	for sector in _world._around(i):
+		if not _world._hub_bins.has(sector):continue
+		for hub:int in _world._hub_bins[sector]:
+			if _urban.sites[hub].tier<1:continue
+			var dx:=absi(i%N-hub%N)
+			if mini(dx,N-dx)<=4 and absi(i/N-hub/N)<=4:return true
+	return false
+
 func _make(i: int) -> void:
 	var kind: int = _world.objects[i]
 	var level: int = _world.elevation[i]
@@ -544,6 +575,7 @@ func _make(i: int) -> void:
 			angle = float(rand%39)
 			scale_factor = 0.73+(rand%43)*0.012
 			jitter = 0.145
+			if _in_town(i):scale_factor*=.45
 		2:
 			mesh_id = ROCK
 			if biome==5 or biome==6: mesh_id = Eco.SANDSTONE
@@ -559,19 +591,33 @@ func _make(i: int) -> void:
 		3:
 			mesh_id = CROPS+int(_world._fields.get(i,100)>=100)
 		4:
-			mesh_id = _residence(i,nation)
-			angle = (rand%13-4)*0.087
-			scale_factor = 1.02+(rand%15)*0.009
+			var tier:int=_urban.residence(i) if _urban else 0
+			if tier==0:
+				mesh_id = _residence(i,nation) if i%4==0 else (LODGE if nation.get("culture","") in ["牧原","雨林"] else HOME)
+				angle = (rand%13-6)*.05
+				scale_factor = .61+(rand%15)*.005
+			else:
+				var unique:int=_urban.monument(i)
+				var style:=2*(tier-1)+(rand&1)
+				if tier==3:
+					var hub:int=_urban.lots[i]
+					style=4+((hub%3+(1 if rand%4==0 else 0))%3)
+				mesh_id=SPECIAL+unique if unique>=0 else ROW+style
+				angle = -PI*.5 if (rand>>2)%4==0 else 0.
+				scale_factor=.91+.01*(rand%10)
 		5:
 			mesh_id = BARN
-			angle = 0.19
+			scale_factor=.61
+			angle = 0.11
 		6:
 			mesh_id = TOWER+int(nation.get("techs",[]).has("城防"))
-			angle = 0.11
+			scale_factor=.59
+			angle = 0.06
 		7:
-			mesh_id = _hub_mesh(nation)
-			angle = 0.12+0.08*(clan%5)
-			scale_factor = 1.23 if mesh_id==MILL else 1.17
+			mesh_id = _hub_mesh(nation,i)
+			if mesh_id in [MILL,CAMP]:
+				angle = 0.12+0.08*(clan%5)
+				scale_factor = .76 if mesh_id==MILL else .79
 		_:
 			return
 	if _stream and kind<=2 and _far:
@@ -580,10 +626,11 @@ func _make(i: int) -> void:
 		pos += Vector3(sin(rand*1.72),0,cos(rand*2.19))*jitter
 	var xf := Globe.wrap_transform(Transform3D(Basis(Vector3.UP,angle).scaled(Vector3.ONE*scale_factor),pos))
 	_place(i,mesh_id,xf)
-	if kind == 7:
+	if mesh_id in [CAMP,MILL]:
 		_mills[i] = xf
 
 func animate(sim, dt: float) -> void:
+	if _urban:_walls.refresh(sim,_normal,_distance,_palette)
 	if _stream and (_view_dirty or _queue_position<_sector_queue.size()):
 		_sync_view()
 		_upload()
@@ -827,7 +874,8 @@ func _people(sim, dt: float, time: float) -> void:
 			continue
 		var cell:=posmod(roundi(p.x),N)+clampi(roundi(p.z),0,Globe.H-1)*N
 		var pos:=Vector3(p.x,maxf(Globe.SEA,Globe.surface(sim.elevation[cell],cell)),p.z)
-		points.set_instance_transform(j,Globe.wrap_transform(Transform3D(Basis.IDENTITY,pos)))
+		var scale_person:=.61 if p.clan>=0 and p.clan<_villages.size() and _villages[p.clan].get("pop",0)>=40 else 1.
+		points.set_instance_transform(j,Globe.wrap_transform(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*scale_person),pos)))
 		points.set_instance_custom_data(j,_color(p.clan))
 
 func _actor(sim, data: Dictionary, kind: int, blend: float, time: float) -> void:
@@ -877,6 +925,8 @@ func _actor(sim, data: Dictionary, kind: int, blend: float, time: float) -> void
 	var factor := 0.93+absf(sin(id*17.4))*0.157
 	if kind == 0:
 		factor *= lerpf(0.72,1.0,minf(1.0,data.age/60.0))
+		if data.clan>=0 and data.clan<_villages.size() and id!=tracked_id:
+			factor*=lerpf(.94,.54,smoothstep(12.,63.,_villages[data.clan].get("pop",0)))
 	var root := Globe.wrap_transform(Transform3D(Basis(Vector3.UP,state.yaw).scaled(Vector3.ONE*factor),pos+Vector3.UP*bob))
 	if kind == 0:
 		var color := _color(data.clan)
