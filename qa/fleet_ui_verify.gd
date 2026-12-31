@@ -42,18 +42,20 @@ func wait_gen() -> void:
 
 func verify():
 	app=load("res://main.tscn").instantiate()
+	app.params.width=512
 	app.save_path="user://fleet-ui-%d.sav"%Time.get_ticks_msec()
 	root.add_child(app)
 	await wait_gen()
 	var editor = app.creator
-	for i in [0,1,2,3,1]:
+	assert(editor.widths.size()==3 and editor.WIDTHS==[512,1024,2048])
+	for i in [0,1,2,0]:
 		click(editor.widths[i].get_global_rect().get_center())
 		var zone: Rect2 = editor.knobs.people.get_global_rect()
 		click(Vector2(zone.end.x-4,zone.get_center().y))
-		assert(editor.values.people==[384,768,1536,4096][i])
+		assert(editor.values.people==[1536,4096,4096][i])
 	print("PASS world size and starting population")
 	var slider:Rect2=editor.knobs.people.get_global_rect()
-	click(slider.get_center())
+	click(Vector2(slider.position.x+slider.size.x*.43,slider.get_center().y))
 	assert(editor.values.people==96)
 	await wait_gen()
 	await snap("generator")

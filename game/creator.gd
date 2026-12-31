@@ -9,8 +9,9 @@ const MINT := Color("#71dbcb")
 const GOLD := Color("#ffcb6a")
 const SOFT := Color("#a7d0d1")
 const EDGE := Color("#3b6b79")
-const DEFAULT := {"seed":42,"width":256,"people":0,"land":0.38,"scale":1.0,"heights":1.0,"heat":0.0,"rain":1.0,"rivers":1.0,"trees":1.0,"wildlife":true,"mode":"new"}
-const WIDTHS := [128,256,512,1024]
+const DEFAULT := {"seed":42,"width":1024,"people":0,"land":0.38,"scale":1.0,"heights":1.0,"heat":0.0,"rain":1.0,"rivers":1.0,"trees":1.0,"wildlife":true,"mode":"new"}
+const Sizes = preload("res://world_sizes.gd")
+const WIDTHS := Sizes.WIDTHS
 const KNOBS := [
 	["land","陆地占比",0.17,0.65,0.01,"raise"],
 	["scale","大陆破碎度",0.55,2.0,0.05,"lower"],
@@ -89,8 +90,8 @@ var modes := []
 var scenes := []
 var widths := []
 const POPULATION := [0,16,48,96,192,384,768,1536,3072,4096]
-const MAX_START := {128:384,256:768,512:1536,1024:4096}
-const CAPACITY := {128:640,256:1600,512:4800,1024:12000}
+const MAX_START := Sizes.MAX_START
+const CAPACITY := Sizes.BUDGET
 var wildlife: Button
 var load_button: Button
 var cancel_button: Button
@@ -248,9 +249,9 @@ func _build() -> void:
 	_icon(dice,"dice",18,8,30,30)
 	for i in WIDTHS.size():
 		var w: int = WIDTHS[i]
-		var option := _button("",24+i*111,167,103,52,_set_width.bind(w))
-		_label(option,["小型","标准","大型","巨型"][i],0,1,103,24,16,CREAM,true,HORIZONTAL_ALIGNMENT_CENTER)
-		_label(option,"%d × %d" % [w,w >> 1],0,24,103,23,14,SOFT,true,HORIZONTAL_ALIGNMENT_CENTER)
+		var option := _button("",24+i*148,167,140,52,_set_width.bind(w))
+		_label(option,Sizes.LABELS[i],0,1,140,24,16,CREAM,true,HORIZONTAL_ALIGNMENT_CENTER)
+		_label(option,"%d × %d" % [w,w >> 1],0,24,140,23,15,SOFT,true,HORIZONTAL_ALIGNMENT_CENTER)
 		widths.append(option)
 	for i in PRESETS.size():
 		var card := _button("",24+i*111,229,103,76,_preset.bind(i))
@@ -343,6 +344,7 @@ func _layout() -> void:
 func open(options: Dictionary, has_save: bool, can_cancel: bool) -> void:
 	values = DEFAULT.duplicate()
 	values.merge(options,true)
+	if can_cancel and values.width not in WIDTHS: values.width=DEFAULT.width
 	active = true
 	_lens(0)
 	getting_ready = true
@@ -479,7 +481,9 @@ func _wildlife() -> void:
 
 func _reset() -> void:
 	var old_seed: int = values.seed
+	var old_width: int = values.width
 	values = DEFAULT.duplicate()
+	values.width = old_width
 	values.seed = old_seed
 	_sync()
 	_schedule(0.08)
@@ -512,7 +516,7 @@ func report(stats: Dictionary) -> void:
 
 func _message() -> void:
 	status.text = {
-		"new":"自然人口上限 %d 人   ·   居民可自由迁徙、聚集建国。"%CAPACITY[values.width],
+		"new":"土地决定各国兴衰   ·   全球模拟上限 %d 人"%CAPACITY[values.width],
 		"empty":"没有初始居民。你可以为他们挑选第一处家园。",
 		"ocean":"没有陆地和生物。用隆起笔刷画出第一块大陆。"
 	}[values.mode]

@@ -6,6 +6,7 @@ func snap(title:String):
 	root.get_texture().get_image().save_png("res://../qa/sea_"+title+".png")
 func run():
 	app=load("res://main.tscn").instantiate()
+	app.params.width=256
 	app.save_path="user://maritime-qa-%d.sav"%Time.get_ticks_usec()
 	root.add_child(app)
 	while app.build_thread or app.generated.is_empty():await process_frame

@@ -330,6 +330,12 @@ func _sync_view(complete := false) -> void:
 	_view_dirty = false
 	_seen_direction = _normal
 	_seen_dist = _distance
+	if N>=1024 and _distance>285.:
+		# Buildings are smaller than a pixel in orbit. The atlas supplies
+		# settlement markers and the terrain shader supplies forest cover.
+		for j in _loaded.keys(): _refresh_sector(j,-1)
+		_last=-1.
+		return
 	var radius: float = Globe.R
 	var horizon := radius*acos(radius/(radius+maxf(0.0,_distance)+4.0))
 	var reach := minf(1.27*_distance+13.0,horizon+12.0)
