@@ -3,6 +3,9 @@ render_mode unshaded, cull_disabled;
 
 uniform sampler2D relief : filter_linear, repeat_enable;
 uniform sampler2D habitat : filter_nearest, repeat_enable;
+uniform sampler2D tiles : filter_linear, repeat_enable;
+uniform sampler2D drainage : filter_nearest, repeat_enable;
+uniform bool flowing;
 uniform sampler2D states : source_color, filter_nearest, repeat_enable;
 uniform sampler2D metric : source_color, filter_nearest, repeat_enable;
 uniform bool tiled;
@@ -10,6 +13,7 @@ uniform bool chart;
 uniform bool political;
 uniform bool solo;
 uniform float clock;
+uniform float view_distance;
 varying vec3 globe_pos;
 
 float hash(vec2 p) {
@@ -27,6 +31,23 @@ float noise2(vec2 p) {
 }
 
 void vertex(){
+	if(tiled){
+		vec3 dir=normalize(VERTEX);
+		vec2 uv=vec2(atan(dir.x,dir.z)/TAU,-asin(clamp(dir.y,-1.,1.))/PI)+.5;
+		// Resident tiles replace this coarse surface with actual facets.
+		// Make room for their rock faces and for the flat ocean at ports.
+		float detail=smoothstep(.02,.45,textureLod(tiles,uv,0.).r);
+		float alt=textureLod(relief,uv,0.).g*20.;
+		if(textureSize(relief,0).x>1024){
+			// The coarse sphere spans up to four simulation cells per edge.
+			// Filter a four-corner footprint to retain narrow crests.
+			vec2 d=vec2(.25/1024.,.25/512.);
+			vec4 stops=vec4(textureLod(relief,uv+d,0.).g,textureLod(relief,uv-d,0.).g,
+				textureLod(relief,uv+vec2(-d.x,d.y),0.).g,textureLod(relief,uv+vec2(d.x,-d.y),0.).g);
+			alt=mix(alt,dot(stops,vec4(5.)),.63);
+		}
+		VERTEX+=dir*max(alt-.38,0.)*smoothstep(1.3,2.5,alt)*(1.-detail);
+	}
 	globe_pos=VERTEX;
 }
 
@@ -65,11 +86,27 @@ vec3 continent(vec2 uv,vec2 dx,float h,vec3 normal) {
 	vec3 c=tones[biome];
 	if(h<1.5 && biome!=8 && biome!=9 && biome!=11){ c=tones[1]; }
 	if(h>5.5 && biome!=9){ c=tones[10]; }
-	if(h>6.5){ c=mix(c,tones[9],.76); }
+	if(h>6.5){ c=mix(c,vec3(.75,.85,.93),.86); }
 	vec2 x=vec2(dx.x,0.);
 	vec2 y=vec2(0.,dx.y);
-	float slope=level_at(uv+x)-level_at(uv-x)+level_at(uv+y)-level_at(uv-y);
-	c*=clamp(1.01+.069*slope,.67,1.21)+.072*(hash(uv)-.5);
+	// Orbital lighting follows whole ridges rather than individual
+	// boulders. Blend toward the unperturbed elevation over a wider stencil.
+	float orbit=smoothstep(155.,940.,view_distance);
+	vec2 footprint=mix(vec2(1.),vec2(3.25),orbit);
+	vec2 e=texture(relief,uv+x*footprint).rg;
+	vec2 w=texture(relief,uv-x*footprint).rg;
+	vec2 n=texture(relief,uv-y*footprint).rg;
+	vec2 s=texture(relief,uv+y*footprint).rg;
+	vec2 slope=mix(vec2(e.g-w.g,s.g-n.g)*8.,
+		vec2(e.r-w.r,s.r-n.r)*2.2+vec2(e.g-w.g,s.g-n.g)*1.23,orbit);
+	float sun=dot(normalize(vec3(slope,1.)),normalize(vec3(.71,.54,1.)));
+	// Hash whole cells. Sub-unit UVs produce a diagonal sawtooth instead
+	// of independent samples, particularly visible on quiet grasslands.
+	float grain=hash(floor(uv/dx))-.5;
+	float alpine=smoothstep(3.6,6.3,h);
+	float shade=mix(.79+.29*sun,.68+.49*sun,alpine);
+	float shade_side=max(0.,.5*(w.r+n.r)-.1*(h+3.));
+	c*=clamp(shade-.28*orbit*shade_side,.52,1.14)+grain*.024;
 	if(political){
 		vec4 a=texture(states,uv);
 		if(solo && abs(a.a-.5)>.1){
@@ -85,6 +122,18 @@ vec3 continent(vec2 uv,vec2 dx,float h,vec3 normal) {
 	return c*(.74+.31*max(0.,dot(normal,normalize(vec3(-.45,.52,.77)))));
 }
 
+float river(vec2 p,vec2 uv){
+	int mask=int(round(texture(drainage,uv).r*255.));
+	vec2 at=fract(p)-.5;
+	float width=clamp(fwidth(p.y)*.48,.13,.36);
+	float d=1.;
+	if((mask&1)!=0){ d=min(d,length(vec2(at.x,max(0.,at.y)))); }
+	if((mask&2)!=0){ d=min(d,length(vec2(min(0.,at.x),at.y))); }
+	if((mask&4)!=0){ d=min(d,length(vec2(at.x,min(0.,at.y)))); }
+	if((mask&8)!=0){ d=min(d,length(vec2(max(0.,at.x),at.y))); }
+	return 1.-smoothstep(width*.63,width,d);
+}
+
 void fragment() {
 	vec3 dir=normalize(globe_pos);
 	vec2 uv=vec2(atan(dir.x,dir.z)/6.2831853,-asin(clamp(dir.y,-1.,1.))/3.14159265)+.5;
@@ -97,6 +146,9 @@ void fragment() {
 	vec3 water;
 	if(land>0.5) {
 		water=continent(tile_uv,1./dims,land,NORMAL);
+		if(flowing && !chart) {
+			water=mix(water,vec3(.09,.54,.79),river(p,tile_uv));
+		}
 	} else {
 	water=surface_color(p,h,clock);
 	// Blend the two copies of the ocean across the longitude seam.
@@ -105,7 +157,8 @@ void fragment() {
 	}
 	water *= .71+.29*clamp(dot(NORMAL, normalize(vec3(-.4,.6,.7))),0.,1.);
 	}
-	water+= vec3(.28,.55,.56)*pow(1.-clamp(dot(NORMAL,VIEW),0.,1.),3.);
+	vec3 halo=mix(vec3(.28,.55,.56),vec3(.14,.21,.27),smoothstep(3.,6.,land));
+	water+=halo*pow(1.-clamp(dot(NORMAL,VIEW),0.,1.),3.);
 	if (!OUTPUT_IS_SRGB) { water = pow(max(water, vec3(0.)),vec3(2.2)); }
 	ALBEDO=water;
 }
