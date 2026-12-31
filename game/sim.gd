@@ -27,7 +27,9 @@ var _stamp := 0
 var _seen := PackedInt32Array()
 const HEIGHT := 0.38
 const CALM := 0.11
-const MAX_PEOPLE := 92
+var _population := preload("res://demography.gd").new()
+var _regrowth := {}
+var _plot_bins := {}
 const OBJECT_NAMES := ["", "林木", "岩石", "农田", "民居", "谷仓", "瞭望塔", "风车"]
 const JOB_NAMES := {"board":"登船", "sail":"航行", "soldier":"出征", "mission":"传教", "water":"逐水", "gather":"寻伴", "walk":"漫步", "food":"采果", "tree":"采木", "farm":"收割", "house":"建房", "pioneer":"拓荒", "trade":"贸易", "flee":"避水", "return":"运送"}
 
@@ -70,6 +72,9 @@ func _size_world(options: Dictionary) -> void:
 	SIZE = int(settings.get("width",256))
 	if SIZE not in [128,256,512,1024]: SIZE = 256
 	settings.width = SIZE
+	_population = preload("res://demography.gd").new()
+	_regrowth.clear()
+	_plot_bins.clear()
 	navy = preload("res://maritime.gd").new()
 	population_limit = {128:640,256:1600,512:4800,1024:12000}[SIZE]
 	members.clear()
@@ -294,6 +299,16 @@ func _found(k:int, center:int, founders:Array) -> void:
 		"hubs":[], "barns":0, "towers":0, "build":0, "trader":0, "next_restock":0})
 	members.append({})
 	civil.setup(self,k,founders)
+	_population.prepare(villages[k])
+
+func _population_change(k:int,amount:int) -> void:
+	var v:Dictionary=villages[k]
+	var before:int=v.pop
+	v.pop+=amount
+	var step_size:=8*maxi(1,v.towns)
+	if mini(3,floori(before/float(step_size)))!=mini(3,floori(v.pop/float(step_size))):
+		_pending[k]=true
+		_borders_dirty=true
 
 func _spawn(k: int, i: int, initial_age: int = -1) -> void:
 	_uid += 1
@@ -301,7 +316,7 @@ func _spawn(k: int, i: int, initial_age: int = -1) -> void:
 	var life := _rng.randi_range(600,830)
 	if k >= 0:
 		var v: Dictionary = villages[k]
-		v.pop += 1
+		_population_change(k,1)
 		creed = v.faith
 		v.converts += 1
 		if "医学" in v.techs: life += 135
@@ -346,7 +361,7 @@ func _detach(p:Dictionary) -> void:
 		return
 	members[p.clan].erase(p.id)
 	var v: Dictionary = villages[p.clan]
-	v.pop -= 1
+	_population_change(p.clan,-1)
 	if p.id==v.leader_id: v.leader_id = 0
 	if p.faith==v.faith: v.converts -= 1
 
@@ -356,7 +371,7 @@ func change_clan(p:Dictionary,k:int) -> void:
 	p.clan = k
 	if k>=0:
 		var v: Dictionary = villages[k]
-		v.pop += 1
+		_population_change(k,1)
 		if p.faith=="": p.faith=v.faith
 		if p.faith==v.faith: v.converts += 1
 	_register(p)
@@ -434,8 +449,8 @@ func _encounters() -> void:
 		if clan>=0:
 			p.peer = _nearest(clan,at)
 			var town: Dictionary = villages[clan]
-			var room := mini(MAX_PEOPLE,4*town.houses+6*town.towns)
-			if town.pop >= room:
+			var ceiling := capacity(clan)
+			if town.pop >= ceiling.limit or town.hunger>0:
 				p.peer = -1
 				p.familiar = 0
 				continue
@@ -520,6 +535,7 @@ func _rebuild_claims() -> void:
 			if distance<best or (distance==best and k<winner):
 				winner=k
 				best=distance
+		_population.transfer(self,cell,territory[cell],winner)
 		territory[cell]=winner
 		if winner>=0: _claimed[cell]=true
 		else:
@@ -533,6 +549,9 @@ func _rebuild_claims() -> void:
 	_pending.clear()
 	_borders_dirty = false
 	border_rev += 1
+
+func capacity(k:int) -> Dictionary:
+	return _population.capacity(self,k)
 
 func hub_type(v:Dictionary) -> String:
 	return "风车" if v.farms>=1 and (v.houses>=2 or (v.houses>=1 and "木工" in v.techs and "农耕" in v.techs)) else "营地"
@@ -616,8 +635,13 @@ func _crop_rate(i: int, season: int) -> int:
 func _cancel(p: Dictionary) -> void:
 	if _reserved.get(p.target, -1) == p.id: _reserved.erase(p.target)
 	if p.build > 0:
-		villages[p.clan].build = 0
-		p.build = 0
+		var v:Dictionary=villages[p.clan]
+		var hub:int=p.get("project",-1)
+		v.projects.erase(hub)
+		v.pending_units[p.build]=maxi(0,v.pending_units.get(p.build,1)-1)
+		v.build=v.projects.size()
+		p.build=0
+		p.erase("project")
 	p.active = false
 	p.route.clear()
 	p.wait = 0
@@ -638,10 +662,16 @@ func _account(k: int, i: int, kind: int, delta: int) -> void:
 	v[BUILD_FIELDS[kind]] += delta
 	if delta > 0:
 		v.assets[i] = kind
-		if kind==3: v.plots[i] = true
+		if kind==3:
+			v.plots[i] = true
+			var sector:=_bin(i)
+			if not _plot_bins.has(sector): _plot_bins[sector]={}
+			_plot_bins[sector][i]=true
 	else:
 		v.assets.erase(i)
-		if kind==3: v.plots.erase(i)
+		if kind==3:
+			v.plots.erase(i)
+			if _plot_bins.has(_bin(i)): _plot_bins[_bin(i)].erase(i)
 	if kind == 7 or territory[i] != k or delta<0:
 		_pending[k]=true
 		_borders_dirty = true
@@ -802,11 +832,44 @@ func _wander(p: Dictionary, n: int, home: int = -1) -> void:
 	p.active = true
 	p.job = "walk"
 
-func _nearest(k: int, at: int) -> int:
-	var center: int = villages[k].center
-	for h in villages[k].hubs:
-		if _distance_sq(at, h) < _distance_sq(at, center): center = h
-	return center
+func land_id(at:int) -> int:
+	# The maritime chart is generated from actual relief, including worlds
+	# created by hand. A stale chart cannot certify an overland route.
+	if at<0 or at>=CELLS or navy._rev!=terrain_rev or navy.atlas.land.size()!=CELLS: return 0
+	return navy.atlas.land[at]
+
+func _nearest(k:int,at:int) -> int:
+	var v:Dictionary=villages[k]
+	var origin:int=v.center
+	if v.hubs.size()<2 or at<0 or at>=CELLS: return origin
+	var land:=land_id(at)
+	var best:=2147483647
+	var close:=-1
+	# In a large state a nearby hub can be found in its 3x3 bin area.
+	# Anything closer than one bin width must also lie in those bins.
+	if v.hubs.size()>28 and land>0:
+		for bin_id in _around(at):
+			if not _hub_bins.has(bin_id): continue
+			for h in _hub_bins[bin_id]:
+				if owners[h]!=k or navy.atlas.land[h]!=land: continue
+				var d:=_distance_sq(at,h)
+				if d<best or (d==best and h<close):
+					best=d
+					close=h
+		if best<256: return close
+	# A ship, an isolated resident or a foreign soldier may be on another
+	# component. In that case callers still need the closest known outpost.
+	var alternative:=2147483647
+	for h in v.hubs:
+		var d:=_distance_sq(at,h)
+		if land>0 and navy.atlas.land[h]==land:
+			if d<best or (d==best and h<close):
+				best=d
+				close=h
+		elif close<0 and (d<alternative or (d==alternative and h<origin)):
+			alternative=d
+			origin=h
+	return close if close>=0 else origin
 
 func _site(i: int, kind: int) -> bool:
 	if not _arable(i) or objects[i] != 0 or _reserved.has(i) or navy.ports.has(i): return false
@@ -820,35 +883,74 @@ func _site(i: int, kind: int) -> bool:
 			if objects[j] >= 4: return false
 	return true
 
+func _site_quality(i:int,kind:int,at:int) -> float:
+	var rating:float = -0.02*_distance_sq(i,at)
+	if kind in [3,7]:
+		if not geo.is_empty():
+			rating += geo.moisture[i]*3.5 - absf(geo.temperature[i]-19.0)*0.09
+		for n in _neighbors(i):
+			if is_river(n): rating+=2.0
+			if not _arable(n): rating-=0.5
+			if kind==7 and objects[n]==1: rating+=1.2
+	else: rating+=1.0 if territory[i]>=0 else 0.0
+	return rating
+
 func _build_work(p: Dictionary, v: Dictionary) -> bool:
-	if v.build != 0: return false
-	var kind := 0
-	if v.towns == 0: kind = 7
-	elif v.farms * 4 < v.pop + 2: kind = 3
-	elif v.houses * 4 < v.pop + 2: kind = 4
-	elif v.pop >= 10 and v.barns < v.towns: kind = 5
-	elif v.pop >= 14 * v.towns and v.towns < 7: kind = 7
-	elif v.pop >= 18 and v.towers < v.towns: kind = 6
-	if not kind or v.wood < BUILD_COST[kind] or elapsed < v.next_restock: return false
-	var anchor := _nearest(p.clan, _cell(p)) if v.towns else _cell(p)
-	if v.towns and _distance_sq(_cell(p), v.hubs.back()) < 196:
-		anchor = v.hubs.back()
-	v.next_restock = elapsed + 0.8
-	# Search around the newest hub first, filling it with fields and cottages.
-	for attempt in 30:
-		if attempt == 15 and v.towns: anchor = _nearest(p.clan, _cell(p))
-		var r := 14 if kind == 7 and v.towns > 0 else 5
-		var x := anchor % SIZE + _rng.randi_range(-r, r)
-		var z := floori(float(anchor) / SIZE) + _rng.randi_range(-r, r)
-		if z < 0 or z >= ROWS: continue
-		var i := z * SIZE + posmod(x, SIZE)
-		if not _site(i,kind): continue
-		if _distance_sq(_cell(p), i) > 484: continue
-		if _path(p, "pioneer" if kind == 7 else "house", i):
-			p.build = kind
-			v.build = kind
-			return true
-	return false
+	if v.wood<2 or v.next_restock>elapsed: return false
+	var at:=_cell(p)
+	var hub:=_nearest(p.clan,at) if v.towns else at
+	if v.projects.has(hub) or elapsed<v.next_bids.get(hub,0.0): return false
+	var kind:=_population.request(self,v,p.clan,at)
+	if kind==0:
+		v.next_restock=elapsed+1.5
+		return false
+	if v.wood<BUILD_COST[kind] or v.wood<_committed_wood(v)+BUILD_COST[kind]:
+		v.next_restock=elapsed+0.7
+		return false
+	v.next_bids[hub]=elapsed+2.5
+	var r:=14 if kind==7 and v.towns else 5
+	var best:=-INF
+	var chosen:=-1
+	var options:=0
+	for attempt in (16 if kind==7 else 10):
+		var i:=_offset(hub,_rng.randi_range(-r,r),_rng.randi_range(-r,r))
+		if i<0 or (territory[i]>=0 and territory[i]!=p.clan): continue
+		if _distance_sq(at,i)>484 or not _site(i,kind): continue
+		var rating:=_site_quality(i,kind,at)
+		if rating>best:
+			best=rating
+			chosen=i
+		options+=1
+		if options>=(4 if kind in [3,7] else 2): break
+	if chosen<0 or not _path(p,"pioneer" if kind==7 else "house",chosen): return false
+	p.build=kind
+	p.project=hub
+	v.projects[hub]=p.id
+	v.pending_units[kind]=v.pending_units.get(kind,0)+1
+	v.build=v.projects.size()
+	return true
+
+func _committed_wood(v:Dictionary) -> int:
+	var price:=0
+	for kind in v.pending_units: price+=v.pending_units[kind]*BUILD_COST[kind]
+	return price
+
+func _local_field(k:int,at:int,v:Dictionary) -> int:
+	var target:=-1
+	var best:=145
+	var bins:=[]
+	if v.plots.size()<24: bins.append(v.plots)
+	else:
+		for sector in _around(at):
+			if _plot_bins.has(sector): bins.append(_plot_bins[sector])
+	for plots in bins:
+		for i in plots:
+			if owners[i]!=k or _fields[i]<100 or _reserved.has(i) or navy.ports.has(i): continue
+			var dist:=_distance_sq(at,i)
+			if dist<best or (dist==best and i<target):
+				target=i
+				best=dist
+	return target
 
 func _choose_job(p: Dictionary) -> void:
 	if p.clan<0:
@@ -862,14 +964,7 @@ func _choose_job(p: Dictionary) -> void:
 		_deposit(p)
 	if _build_work(p,v): return
 	if v.food < 26 + 2 * v.pop:
-		var field := -1
-		var best := 145
-		for i in v.plots:
-			if _fields[i] < 100 or _reserved.has(i) or navy.ports.has(i): continue
-			var ds := _distance_sq(at, i)
-			if ds < best:
-				field = i
-				best = ds
+		var field := _local_field(p.clan,at,v)
 		if field >= 0 and _path(p,"farm",field): return
 		if v.food < 5 and v.get("forage",0)<=elapsed:
 			if _gather_tree(p,at,"food"): return
@@ -890,7 +985,10 @@ func _choose_job(p: Dictionary) -> void:
 
 func _deposit(p: Dictionary) -> void:
 	var v: Dictionary = villages[p.clan]
-	if p.cargo == 1: v.food += 6 if "农耕" in v.techs else 5
+	if p.cargo == 1:
+		var grain:=6 if "农耕" in v.techs else 5
+		v.food+=grain
+		v.deliveries+=grain
 	if p.cargo == 2: v.wood += 4 if "木工" in v.techs else 3
 	p.cargo = 0
 
@@ -919,6 +1017,10 @@ func _finish(p: Dictionary) -> void:
 		"tree":
 			if objects[i] == 1:
 				_set_object(i,0)
+				# Harvested woods can resprout if the land stays available.
+				var due:=floori(elapsed)+_rng.randi_range(65,124)
+				if not _regrowth.has(due): _regrowth[due]=[]
+				_regrowth[due].append(i)
 				p.cargo = 2
 		"return":
 			if objects[i] == 7: _deposit(p)
@@ -960,6 +1062,12 @@ func _worker_tick(p: Dictionary,ticks:int=1) -> void:
 
 func _settlement_tick() -> void:
 	var season := floori(elapsed / 15) % 4
+	var year_tick:=floori(elapsed)
+	if _ticks%10==0 and _regrowth.has(year_tick):
+		for i in _regrowth[year_tick]:
+			if objects[i]==0 and _arable(i) and not _reserved.has(i) and not navy.ports.has(i):
+				_set_object(i,1)
+		_regrowth.erase(year_tick)
 	# Seeds travel into nearby clear ground. Glades close to buildings stay open.
 	for n in (5 if season != 3 else 1):
 		var i := _rng.randi_range(10 * SIZE, CELLS - 10 * SIZE - 1)
@@ -975,28 +1083,15 @@ func _settlement_tick() -> void:
 	for k in range(_ticks%10,villages.size(),10):
 		var v: Dictionary = villages[k]
 		if v.pop == 0: continue
+		v.farm_rate=0
+		var water:=3 if "灌溉" in v.techs else 0
 		for i in v.plots:
-			if _fields[i]<100: _fields[i] = mini(100,_fields[i]+_crop_rate(i,season)+(3 if "灌溉" in v.techs else 0))
-		v.ration += v.pop
-		var needed := floori(v.ration / 18.0)
-		v.ration -= needed * 18
-		if needed > v.food:
-			v.hunger += 1
-			if v.hunger == 3: _log_event(v.name + "缺粮，等待收成")
-			if v.hunger >= 13:
-				if not members[k].is_empty():
-					var index := people.find(members[k].values().front())
-					if index>=0: _remove_person(index)
-					_log_event(v.name+"有人死于饥饿")
-				v.hunger = 0
-		elif v.food > 0: v.hunger = 0
-		v.food = clampi(v.food - needed, 0, 48 + v.barns * 60)
-		v.birth += 1 + mini(3, floori(v.towns / 3.0))
-		if people.size()<population_limit and v.birth >= 8 and v.towns > 0 and v.pop >= 2 and v.pop < mini(MAX_PEOPLE, v.houses * 4 + v.towns * 2) and v.food >= 8:
-			v.food -= 3
-			v.birth = 0
-			_spawn(k, v.hubs.back() if _rng.randf() < 0.45 else v.hubs[_rng.randi_range(0,v.towns-1)], 0)
-			if v.pop % 10 == 0: civil.record(self,[k],"%s人口达到%d" % [v.name, v.pop])
+			if not _arable(i) or territory[i]!=k: continue
+			var rate:=_crop_rate(i,season)+water
+			v.farm_rate+=rate
+			if _fields[i]<100: _fields[i]=mini(100,_fields[i]+rate)
+		_population.consume(self,k,v)
+		_population.births(self,k,v)
 
 func _wildlife(kind: int, i: int) -> void:
 	_uid += 1
@@ -1154,7 +1249,7 @@ func describe(cell: int) -> String:
 func dump() -> Dictionary:
 	var census := []
 	for group in members: census.append(group.keys())
-	return {"version":3, "navy":navy.dump(), "census":census, "geo":geo, "settings":settings, "seed":seed_value, "random":_rng.state, "ticks":_ticks, "carry":_carry,
+	return {"version":4, "regrowth":_regrowth, "navy":navy.dump(), "census":census, "geo":geo, "settings":settings, "seed":seed_value, "random":_rng.state, "ticks":_ticks, "carry":_carry,
 		"uid":_uid, "elevation":elevation, "objects":objects, "owners":owners, "people":people,
 		"animals":animals, "villages":villages, "events":events, "fields":_fields, "reserved":_reserved}.duplicate(true)
 
@@ -1163,6 +1258,7 @@ func restore(data: Dictionary) -> void:
 	seed_value = state.seed
 	geo = state.get("geo", {})
 	_size_world(state.get("settings", {}))
+	_regrowth=state.get("regrowth",{})
 	_rng.seed = seed_value
 	_rng.state = state.random
 	_ticks = state.ticks
@@ -1183,7 +1279,9 @@ func restore(data: Dictionary) -> void:
 	dirty_cells = PackedInt32Array([-1])
 	terrain_rev += 1
 	object_rev += 1
-	for v in villages: members.append({})
+	for v in villages:
+		members.append({})
+		_population.prepare(v)
 	for p in people:
 		if not p.has("last_tick"): p.last_tick = _ticks
 		_register(p)
@@ -1213,6 +1311,10 @@ func restore(data: Dictionary) -> void:
 			if objects[i]==3: v.plots[i] = true
 	for k in villages.size():
 		var v: Dictionary = villages[k]
+		for field in v.plots:
+			var sector:=_bin(field)
+			if not _plot_bins.has(sector): _plot_bins[sector]={}
+			_plot_bins[sector][field]=true
 		if v.research=="" and v.techs.size()<civil.TREE.size(): civil._select_research(self,v)
 		for hub in v.hubs:
 			var b := _bin(hub)

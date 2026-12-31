@@ -68,6 +68,19 @@ func _init():
 	run_boats()
 	check(s.navy.crossings.settle==1 and s.villages[0].towns==2 and s.owners[W]==0,"colony creates new hub")
 	check(s.people.size()==17 and crew.all(func(id):return s._cell(s.members[0][id])==W and s.members[0][id].aboard==0),"original emigrants settled without duplication")
+	fixture(true)
+	s._set_object(W-3,7,0)
+	coast(W,W+1,0,W-3)
+	for j in 3:s._spawn(0,W,220)
+	s._rebuild_claims()
+	s.navy._orders(s,E,s.navy.ports[E],s.villages[0],78)
+	check(s.navy.ships.size()==1 and s.navy.ships[0].get("domestic",false),"sparse outpost draws migrants from the populous shore")
+	run_boats(68)
+	var arrived=0
+	for p in s.people:
+		if s._cell(p)==W:arrived+=1
+	check(s.navy.resettled==5 and arrived==8 and s.people.size()==20,"domestic migrants keep citizenship and head count")
+	check(s.navy.stats.settle==0 and s.villages[0].towns==2,"migration does not duplicate an existing settlement")
 	fixture()
 	launch("war")
 	run_boats(21)

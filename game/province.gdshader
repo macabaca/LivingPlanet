@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode cull_disabled;
 uniform sampler2D states:source_color,filter_nearest,repeat_enable;
 uniform float weight;
+uniform bool solo;
 varying vec3 local;
 void vertex(){local=VERTEX;}
 void fragment(){
@@ -21,6 +22,20 @@ void fragment(){
 		float line=smoothstep(.41-weight*.17,.5,max(x,y));
 		vec3 ink=mix(paint,state.rgb*(.64+.44*paint.g),.10+.44*weight);
 		paint=mix(ink,state.rgb*1.17+vec3(.06),line);
+	}
+	if (solo) {
+		// The alpha channel marks selected territory independently of its
+		// flag colour, including nations with nearly identical colours.
+		if (state.a>.3 && state.a<.7) {
+			vec2 step_uv=sign(d)/dim;
+			float x=step(.25,abs(texture(states,uv+vec2(step_uv.x,0.)).a-state.a))*abs(d.x);
+			float y=step(.25,abs(texture(states,uv+vec2(0.,step_uv.y)).a-state.a))*abs(d.y);
+			float line=smoothstep(.34-weight*.16,.48,max(x,y));
+			paint=mix(mix(COLOR.rgb,state.rgb*1.08,.76),vec3(1.,.88,.51),line);
+		} else {
+			float gray=dot(COLOR.rgb,vec3(.24,.6,.16));
+			paint=mix(COLOR.rgb,vec3(gray)*vec3(.78,.96,1.),.77)*.67;
+		}
 	}
 	ALBEDO=paint;
 	ROUGHNESS=.94;

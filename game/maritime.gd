@@ -3,6 +3,7 @@ extends RefCounted
 var ports := {}
 var ships := []
 var stats := {"explore":0, "trade":0, "settle":0, "war":0}
+var resettled := 0
 var _serial := 0
 var _plans := {}
 var _crew := {}
@@ -19,13 +20,14 @@ func find_ship(id:int) -> Dictionary:
 	return {}
 
 func dump() -> Dictionary:
-	return {"ports":ports,"ships":ships,"stats":stats,"serial":_serial,"plans":_plans,"survey":atlas.work,"crossings":crossings,"first":_first_survey,"repeat":_resurvey}
+	return {"ports":ports,"ships":ships,"stats":stats,"resettled":resettled,"serial":_serial,"plans":_plans,"survey":atlas.work,"crossings":crossings,"first":_first_survey,"repeat":_resurvey}
 
 func restore(s,data:Dictionary):
 	if data.is_empty(): return
 	ports=data.ports
 	ships=data.ships
 	stats=data.stats
+	resettled=data.get("resettled",0)
 	_serial=data.serial
 	_plans=data.plans
 	crossings=data.crossings
@@ -90,15 +92,28 @@ func _shipyards(s,k:int,v:Dictionary):
 		if not ports.has(i) or ports[i].clan!=k:
 			plan.sites.erase(i)
 		else:used[ports[i].hub]=true
-	if used.size()>=mini(3,1+v.pop/30) or v.wood<5:return
-	var hub:int=v.hubs[plan.cursor%v.towns]
-	plan.cursor+=1
-	if used.has(hub):return
-	for i in plan.sites:
-		if s._distance_sq(hub,i)<256:return
+	# Rotate through unserved districts. A nearby dock across a strait
+	# does not serve this shore, even when it is only a few tiles away.
+	if v.wood<5 or used.size()>=v.towns or v.pop<5+used.size()*12:return
+	var served:={}
+	for i in plan.sites:served[atlas.land[i]]=true
+	var hub:=-1
+	for n in v.towns:
+		var candidate:int=v.hubs[(plan.cursor+n)%v.towns]
+		if used.has(candidate):continue
+		var close:=false
+		for i in plan.sites:
+			if atlas.land[i]==atlas.land[candidate] and s._distance_sq(candidate,i)<256:
+				close=true
+				break
+		if close:continue
+		if hub<0 or not served.has(atlas.land[candidate]):hub=candidate
+		if not served.has(atlas.land[candidate]):break
+	if hub<0:return
+	plan.cursor=v.hubs.find(hub)+1
 	var choice:=_shore(s,hub,k)
 	if choice.x<0:
-		plan.next=s.elapsed+38
+		plan.next=s.elapsed+17
 		return
 	var at:=choice.x
 	v.wood-=5
@@ -190,6 +205,39 @@ func tick(s):
 		if not _sail(s,ships[n]):
 			ships.remove_at(n)
 
+# A second wave may move to an existing overseas district. Compare the
+# resident populations per settlement, excluding passengers already at sea.
+func _move_target(s,k:int,at:int,p:Dictionary,reach:int)->int:
+	var source:=atlas.land[at]
+	var possible:=[]
+	for cell in p.chart:
+		if atlas.land[cell]==source or not ports.has(cell) or ports[cell].clan!=k:continue
+		var path:PackedInt32Array=p.chart[cell]
+		if path.size()>reach+1 or path[0]!=p.water or path[-1]!=ports[cell].water:continue
+		if ports[cell].get("arrival",0.)>s.elapsed:continue
+		possible.append(cell)
+	if possible.is_empty():return -1
+	var population:={}
+	var towns:={}
+	for hub in s.villages[k].hubs:
+		var plate:=atlas.land[hub]
+		towns[plate]=towns.get(plate,0)+1
+	for person in s.members[k].values():
+		if person.get("aboard",0)>0 or person.job=="board":continue
+		var plate:=atlas.land[s._cell(person)]
+		population[plate]=population.get(plate,0)+1
+	var home:float=float(population.get(source,0))/towns.get(source,1)
+	if home<14.:return -1
+	var lowest:=minf(11.,home*.52)
+	var goal:=-1
+	for cell in possible:
+		var plate:=atlas.land[cell]
+		var size:float=float(population.get(plate,0))/towns.get(plate,1)
+		if size<lowest:
+			lowest=size
+			goal=cell
+	return goal
+
 func _orders(s,at:int,p:Dictionary,v:Dictionary,reach:int):
 	p.next=s.elapsed+6.
 	if v.pop<4 or v.food<3:return
@@ -197,7 +245,19 @@ func _orders(s,at:int,p:Dictionary,v:Dictionary,reach:int):
 	var dest:=-1
 	var mode:=""
 	var enemy:=-1
-	var can_expand:bool="航海" in v.techs and v.pop>=13 and v.food>=10 and v.wood>=4 and v.towns<8
+	var provisioned:bool="航海" in v.techs and v.food>=maxi(10,v.pop/6) and v.hunger==0
+	var can_expand:bool=provisioned and v.pop>=maxi(13,(v.towns+1)*6) and v.wood>=4
+	var homelands:={}
+	if can_expand:
+		for hub in v.hubs:homelands[atlas.land[hub]]=true
+	if provisioned and v.towns>1 and v.wars.is_empty() and p.get("next_move",0.)<=s.elapsed:
+		var arrival:=_move_target(s,p.clan,at,p,reach)
+		p.next_move=s.elapsed+24.
+		if arrival>=0:
+			best=110.
+			dest=arrival
+			enemy=p.clan
+			mode="settle"
 	for cell in p.chart:
 		var path:PackedInt32Array=p.chart[cell]
 		if path.size()>reach+1 or not s._dry(cell) or path.is_empty() or path[0]!=p.water:continue
@@ -234,9 +294,11 @@ func _orders(s,at:int,p:Dictionary,v:Dictionary,reach:int):
 			continue
 		elif not known:
 			score+=26 if p.turn%4==0 else 8
+			if can_expand and not homelands.has(atlas.land[cell]) and s._site(cell,7):score+=40
 			if not overseas and s._distance_sq(at,cell)<150:continue
 		elif can_expand and overseas and s._site(cell,7):
 			score+=70 if p.turn%3==1 else 35
+			if not homelands.has(atlas.land[cell]):score+=42
 			action="settle"
 		else:continue
 		if score>best:
@@ -251,7 +313,17 @@ func _launch(s,at:int,p:Dictionary,v:Dictionary,dest:int,kind:String,b:int):
 	var count:=1
 	if kind=="settle":count=5
 	if kind=="war":count=clampi(int(v.pop/4),3,7)
+	var domestic:bool=kind=="settle" and b==p.clan
 	var cohort:Dictionary=s.members[p.clan]
+	# A new expedition must leave people to maintain its home district.
+	if kind=="settle" and v.towns>1:
+		var locals:=0
+		for person in cohort.values():
+			if person.get("aboard",0)>0 or person.job=="board":continue
+			var pos:int=s._cell(person)
+			if atlas.land[pos]==atlas.land[at] and s._distance_sq(at,pos)<=380:locals+=1
+			if locals>=count+4:break
+		if locals<count+4:return
 	var tries:=0
 	for id in cohort:
 		var actor:Dictionary=cohort[id]
@@ -268,13 +340,14 @@ func _launch(s,at:int,p:Dictionary,v:Dictionary,dest:int,kind:String,b:int):
 			s._cancel(_crew[id])
 			_crew.erase(id)
 		return
+	if domestic:ports[dest].arrival=s.elapsed+40.
 	p.hulls-=1
 	p.active+=1
 	p.turn+=1
 	_serial+=1
 	var path:PackedInt32Array=p.chart[dest]
 	var ship:={"id":_serial,"clan":p.clan,"home":at,"target":dest,"other":b,
-		"passengers":crew,"kind":kind,"returning":false,"amount":0,"goods":"",
+		"passengers":crew,"kind":kind,"domestic":domestic,"returning":false,"amount":0,"goods":"",
 		"x":float(p.water%s.SIZE),"z":floorf(float(p.water)/s.SIZE),
 		"dx":0.,"dz":1.,"path":path,"leg":0,"progress":0.,
 		"boarding":true,"wait":s.elapsed+16.,"overseas":atlas.land[at]!=atlas.land[dest],
@@ -324,9 +397,10 @@ func _depart(s,ship:Dictionary,v:Dictionary)->bool:
 	var k:int=ship.clan
 	var b:int=ship.other
 	if ship.kind=="settle":
-		if ship.passengers.size()<4 or v.food<6 or v.wood<4:return false
+		var timber:=0 if ship.get("domestic",false) else 4
+		if ship.passengers.size()<4 or v.food<6 or v.wood<timber:return false
 		v.food-=6
-		v.wood-=4
+		v.wood-=timber
 		ship.goods="粮食"
 		ship.amount=6
 	elif ship.kind=="trade":
@@ -416,8 +490,17 @@ func _arrive(s,ship:Dictionary,v:Dictionary):
 			else:_note(s,k,"与"+other.name+"完成海上贸易",b)
 			if other.techs.size()>v.techs.size():v.progress=mini(100,v.progress+6)
 		"settle":
-			if ship.passengers.size()<4 or atlas.land[cell]==atlas.land[ship.home] or s.territory[cell]>=0 or not s._site(cell,7):return
+			if ship.passengers.size()<4 or atlas.land[cell]==atlas.land[ship.home]:return
 			var count:int=ship.passengers.size()
+			if ship.get("domestic",false):
+				if b!=k or ports[cell].hub not in v.hubs:return
+				_land(s,ship,-1)
+				ship.amount=0
+				ship.goods=""
+				resettled+=count
+				_note(s,k,"%d 名居民迁往海外港区"%count)
+				return
+			if s.territory[cell]>=0 or not s._site(cell,7):return
 			s._set_object(cell,7,k)
 			_land(s,ship,-1)
 			_credit(ship)

@@ -314,9 +314,13 @@ func _settlement(k: int) -> void:
 	if hot == key:
 		_box(p,Vector2(266,50),Color("#77dbc014"),14,team)
 	Emblem.paint(canvas,id,team,p+Vector2(27,25),35)
-	_type(v.name,p + Vector2(52,24),16,CREAM,true)
-	_pic("pop",p+Vector2(161,25),20)
-	_type(str(v.pop),p + Vector2(178,24),17,CREAM,true)
+	var name_text: String = v.name
+	while name_text.length()>1 and _measure(name_text,16,true)>94:
+		name_text = name_text.left(-1)
+	if name_text!=v.name: name_text = name_text.left(-1)+"…"
+	_type(name_text,p + Vector2(49,24),16,CREAM,true)
+	_pic("pop",p+Vector2(153,25),18)
+	_type(str(v.pop),p + Vector2(167,24),15 if v.pop>=1000 else 17,CREAM,true)
 	if hot == "loc%d" % k:
 		_box(p+Vector2(221,4),Vector2(40,42),Color("#376d75"),11)
 	_line(p+Vector2(219,10),p+Vector2(219,40),EDGE)
@@ -408,6 +412,10 @@ func _tooltip() -> void:
 			return
 		var v = sim.villages[leaders[row]]
 		var tip := "前往首都" if hot.begins_with("loc") else ("国家档案    ·    %d 座聚落   %d 片农田" % [v.towns,v.farms])
+		if hot.begins_with("rank") and sim.has_method("capacity") and sim.civil.has_method("governance"):
+			var report: Dictionary = sim.civil.governance(sim,leaders[row])
+			var cap: Dictionary = sim.capacity(leaders[row])
+			tip = "%s  ·  %s    人口 %d / %d    %d 处聚落    %d 个陆块" % [v.name,report.title,v.pop,cap.limit,v.towns,report.lands]
 		_pill(tip, Vector2(303 + (_measure(tip,15,true)+36)/2,center.y),15,CREAM)
 		return
 	var value: String = TIPS.get(hot,"")
@@ -428,7 +436,3 @@ func _tooltip() -> void:
 		if SPEEDS.has(hot):
 			center.x = maxf(center.x, 477)
 	_pill(value,center,16,CREAM)
-
-
-
-

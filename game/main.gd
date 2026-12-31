@@ -4,7 +4,7 @@ const ACTS=["inspect","raise","lower","trees","rain","bolt","people"]
 const SFX={"raise":"lift","lower":"dip","rain":"rain","trees":"leaf","people":"settle","bolt":"bolt"}
 const VESSEL_NAMES={"explore":"探索船","trade":"商船","settle":"移民船","war":"战船"}
 const SHIP_ID=-1000000000
-const SHORTCUTS={KEY_F:"fleet",KEY_B:"borders",KEY_V:"routes",KEY_N:"nations",KEY_SPACE:"pause",KEY_TAB:"speed",KEY_HOME:"home",KEY_BRACKETLEFT:"smaller",KEY_BRACKETRIGHT:"larger",KEY_F1:"help",KEY_F5:"save",KEY_F9:"read",KEY_F11:"fullscreen",KEY_L:"history",KEY_M:"mute",KEY_H:"hide"}
+const SHORTCUTS={KEY_G:"focus_country",KEY_PAGEUP:"previous_land",KEY_PAGEDOWN:"next_land",KEY_F:"fleet",KEY_B:"borders",KEY_V:"routes",KEY_N:"nations",KEY_SPACE:"pause",KEY_TAB:"speed",KEY_HOME:"home",KEY_BRACKETLEFT:"smaller",KEY_BRACKETRIGHT:"larger",KEY_F1:"help",KEY_F5:"save",KEY_F9:"read",KEY_F11:"fullscreen",KEY_L:"history",KEY_M:"mute",KEY_H:"hide"}
 var save_path="user://planet.sav"
 var sim=preload("res://sim.gd").new()
 var land=preload("res://island.gd").new()
@@ -46,6 +46,8 @@ var generated={}
 var build_thread:Thread
 var starting=false
 var closing=false
+var realm_id=-1
+var realm_cell=-1
 var borders=true
 var routes=true
 var terrain_edits=PackedInt32Array()
@@ -308,6 +310,7 @@ func enter_world():
 	sound("save")
 
 func reset_view():
+	realm_id=-1
 	stop_tracking()
 	cam.origin_cell=origin_cell()
 	cam.home()
@@ -342,7 +345,9 @@ func sync_view(dt:float):
 	far=cam.distance>(39. if far else 47.)
 	models.set_view(cam.focus,cam.distance)
 	models.set_far(far)
-	land.borders(sim,borders and not previewing,cam.distance)
+	if realm_id>=0 and (realm_id>=sim.villages.size() or sim.villages[realm_id].pop==0 or sim.villages[realm_id].towns==0):
+		realm_id=-1
+	land.borders(sim,borders and not previewing,cam.distance,realm_id)
 	if stamp_models!=sim.object_rev:
 		models.rebuild(sim)
 		stamp_models=sim.object_rev
@@ -399,8 +404,51 @@ func sound(key:String):
 	sfx.stream=load("res://audio/"+key+".wav")
 	sfx.play()
 
+func focus_country(k:int):
+	if k<0 or k>=sim.villages.size() or sim.villages[k].pop<=0 or sim.villages[k].towns<1:
+		hud.toast("没有可查看的领土")
+		return
+	show_page("")
+	stop_tracking()
+	realm_id=k
+	tool="inspect"
+	borders=true
+	realm_cell=sim.villages[k].center
+	cam.navigate(G.at(realm_cell),cam.HOME)
+	hud.cue=""
+	refresh()
+
+func country_lands()->Array:
+	var roots:={}
+	if realm_id<0:return []
+	var components:PackedInt32Array=sim.navy.atlas.land
+	for hub in sim.villages[realm_id].hubs:
+		var key=components[hub] if components.size()==sim.CELLS else 0
+		if not roots.has(key):roots[key]=hub
+	return roots.values()
+
 func command(key:String):
 	if key not in ["mute","save"]: sound("click")
+	if key.begins_with("realm"):
+		focus_country(key.trim_prefix("realm").to_int())
+		return
+	if key=="focus_country":
+		if realm_id>=0:
+			realm_id=-1
+			hud.toast("已返回全球视图")
+		else:
+			var k=sim.territory[hover] if hover>=0 and hover<sim.CELLS else -1
+			if k<0 and not hud.leaders.is_empty():k=hud.leaders[0]
+			focus_country(k)
+		return
+	if key=="next_land" or key=="previous_land":
+		var lands=country_lands()
+		if not lands.is_empty():
+			realm_cell=lands[posmod(maxi(0,lands.find(realm_cell))+(1 if key=="next_land" else -1),lands.size())]
+			cam.navigate(G.at(realm_cell),minf(64.,cam.HOME*.75))
+		return
+	if key.begins_with("ship") or key.begins_with("port") or key.begins_with("hub") or key.begins_with("village") or key in ["home","nomad","borders"] or key in ACTS:
+		realm_id=-1
 	if key in ACTS:
 		tool=key
 		stop_tracking()
@@ -590,12 +638,21 @@ func actor_pos(actor:Dictionary)->Vector3:
 	return G.wrap(Vector3(actor.x,1.7,actor.z))
 
 func inspect(m:Vector2):
+	if realm_id>=0 and atlas.visible:
+		for key in atlas.realm_buttons:
+			if atlas.realm_buttons[key].has_point(m):
+				command(key)
+				return
 	var tag=atlas.marker_at(m)
 	if tag>=0 and atlas.visible:
 		command("nation%d"%tag)
 		return
 	stop_tracking()
 	var target=land.pick(cam,m,sim)
+	if realm_id>=0 and target>=0 and sim.territory[target]>=0 and cam.distance>32.:
+		command("nation%d"%sim.territory[target])
+		return
+	realm_id=-1
 	var clicked=-1
 	var pick_range=clampf(355./cam.distance,7.,35.)
 	for vessel in sim.navy.ships:
@@ -647,7 +704,7 @@ func track():
 		if sim.navy.ports.has(target):
 			where=sim.villages[sim.navy.ports[target].clan].name+"港"
 		var cargo="  ·  %s ×%d"%[ship.goods,ship.amount] if ship.amount>0 else ""
-		atlas.tracking="%s  ·  %s %d  ·  %s"%[sim.villages[ship.clan].name,VESSEL_NAMES[ship.kind],ship.id,state]
+		atlas.tracking="%s  ·  %s %d  ·  %s"%[sim.villages[ship.clan].name,"迁居船" if ship.get("domestic",false) else VESSEL_NAMES[ship.kind],ship.id,state]
 		atlas.settling="至%s  ·  载员 %d%s"%[where,ship.passengers.size(),cargo]
 		atlas.readiness=(ship.leg+(ship.progress if not ship.returning else -ship.progress))/maxf(1.,ship.path.size()-1)
 		if ship.returning:atlas.readiness=1.-atlas.readiness
@@ -721,7 +778,7 @@ func apply_water(data):
 func save_game():
 	flush_water()
 	sim.navy.refresh_map(sim)
-	var content={"format":4,"borders":borders,"routes":routes,"world":sim.dump(),"history":history,"focus":cam.focus,"distance":cam.distance,"tilt":cam.tilt,"speed":speed}
+	var content={"format":5,"borders":borders,"routes":routes,"world":sim.dump(),"history":history,"focus":cam.focus,"distance":cam.distance,"tilt":cam.tilt,"speed":speed}
 	var temp=save_path+".tmp"
 	var f=FileAccess.open(temp,FileAccess.WRITE)
 	if f:
@@ -740,7 +797,7 @@ func load_game():
 	var f=FileAccess.open(save_path,FileAccess.READ)
 	var data=f.get_var(false) if f else null
 	var width=int(data.get("world",{}).get("settings",{}).get("width",256)) if data is Dictionary else 0
-	if typeof(data)!=TYPE_DICTIONARY or data.get("format") not in [2,3,4] or width not in [128,256,512,1024] or data.get("world",{}).get("elevation",[]).size()!=width*(width>>1):
+	if typeof(data)!=TYPE_DICTIONARY or data.get("format") not in [2,3,4,5] or width not in [128,256,512,1024] or data.get("world",{}).get("elevation",[]).size()!=width*(width>>1):
 		if previewing: creator.status.text="没有可用的存档"
 		else: hud.toast("没有可用的存档")
 		return

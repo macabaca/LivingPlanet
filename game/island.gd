@@ -9,6 +9,7 @@ var prepared
 var index_bits=8
 var region=ShaderMaterial.new()
 var province_stamp=-1
+var focused_state=-1
 var chart=false
 var province_enabled=false
 var country_tex:ImageTexture
@@ -157,22 +158,31 @@ func change_material():
 	for block in blocks:
 		block.material_override=survey if chart else (region if province_enabled else ground_mat)
 
-func borders(sim,enabled:bool,distance:float):
+func _political_pixel(sim,i:int,k:int):
+	var owner:int=sim.territory[i]
+	var tint:Color=sim.villages[owner].color if owner>=0 else Color.TRANSPARENT
+	if owner>=0 and owner==k:tint.a=.5
+	territory_image.set_pixel(i%N,i>>index_bits,tint)
+
+func borders(sim,enabled:bool,distance:float,k:int=-1):
 	if province_enabled!=enabled:
 		province_enabled=enabled
 		change_material()
 	if not enabled or chart or not country_tex: return
 	region.set_shader_parameter("weight",smoothstep(16.,88.,distance))
-	if province_stamp==sim.border_rev: return
-	if province_stamp<0 or sim.changed_borders.is_empty() or sim.changed_borders[0]==-1:
+	var changed:bool=focused_state!=k
+	if province_stamp==sim.border_rev and not changed:return
+	region.set_shader_parameter("solo",k>=0)
+	if province_stamp<0 or (not sim.changed_borders.is_empty() and sim.changed_borders[0]==-1):
 		territory_image.fill(Color.TRANSPARENT)
-		for i in sim._claimed:
-			var owner:int=sim.territory[i]
-			if owner>=0:territory_image.set_pixel(i%N,i>>index_bits,sim.villages[owner].color)
+		for i in sim._claimed:_political_pixel(sim,i,k)
 	else:
-		for i in sim.changed_borders:
-			var owner:int=sim.territory[i]
-			territory_image.set_pixel(i%N,i>>index_bits,sim.villages[owner].color if owner>=0 else Color.TRANSPARENT)
+		if changed:
+			for id in [focused_state,k]:
+				if id<0:continue
+				for i in sim._regions.get(id,[]):_political_pixel(sim,i,k)
+		for i in sim.changed_borders:_political_pixel(sim,i,k)
+	focused_state=k
 	province_stamp=sim.border_rev
 	sim.changed_borders.clear()
 	country_tex.update(territory_image)

@@ -3,6 +3,7 @@ extends CanvasLayer
 signal action(key: String)
 
 const Emblem = preload("res://ui/insignia.gd")
+const TerritoryMap = preload("res://ui/territory_map.gd")
 const Signs = preload("res://ui/signs.gd")
 const INK := Color("#103746")
 const NIGHT := Color("#092937")
@@ -38,6 +39,16 @@ var fleet_page := 0
 var fleet_query := ""
 var fleet_scope := -1
 var harbor_art: Texture2D
+var dossier := -1
+var policy_view := false
+var world_map := false
+var holdings_page := 0
+var overseas_only := false
+var ranking := "pop"
+var state_info := {}
+var capacities := {}
+var mapped_lands := {}
+var territory_chart: Control
 
 func _ready() -> void:
 	layer = 6
@@ -57,6 +68,13 @@ func _ready() -> void:
 	hide()
 
 func show_page(key: String, sim, history: Array, has_save: bool) -> void:
+	territory_chart = null
+	if sim!=world or key=="":
+		state_info.clear()
+		capacities.clear()
+		mapped_lands.clear()
+		dossier = -1
+		ranking = "pop"
 	if page:
 		page.hide()
 		page.queue_free()
@@ -121,6 +139,16 @@ func _text(parent: Control, message: String, x: int, y: int, w: int, h: int, sz:
 	label.size = Vector2(w,h)
 	return label
 
+func _fit(parent: Control, message: String, x: int, y: int, w: int, h: int, sz: int, color := CREAM, strong := false) -> Label:
+	var font := bold if strong else regular
+	while sz>14 and font.get_string_size(message,HORIZONTAL_ALIGNMENT_LEFT,-1,sz).x>w:
+		sz-=1
+	var l := _text(parent,message,x,y,w,h,sz,color,strong)
+	l.clip_text = true
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	l.size.x = w
+	return l
+
 func _sprite(parent: Control, key: String, x: int, y: int, size_px: int) -> void:
 	var pic := TextureRect.new()
 	pic.texture = signs[key]
@@ -153,6 +181,19 @@ func _button(key: String, caption: String, x: int, y: int, w: int, h: int, prima
 		if key.is_empty(): return
 		if key.begins_with("list_"):
 			_tab(key.right(1).to_int())
+		elif key.begins_with("rank_"):
+			ranking = key.trim_prefix("rank_")
+			_tab(overview_tab)
+		elif key.begins_with("profile_"):
+			match key:
+				"profile_switch": policy_view = not policy_view
+				"profile_zoom": world_map = not world_map
+				"profile_filter":
+					overseas_only = not overseas_only
+					holdings_page = 0
+				"profile_prev": holdings_page -= 1
+				"profile_next": holdings_page += 1
+			show_page("nation%d"%dossier,world,samples,saved)
 		elif key.begins_with("fleet_tab_"):
 			fleet_tab = key.right(1).to_int()
 			fleet_page = 0
@@ -229,7 +270,7 @@ func _help() -> void:
 		["右键拖动","使用任意工具时移动视角"],
 		["滚轮","缩放镜头，按住 Ctrl 调整俯仰"],
 		["W A S D / Q E","转动星球，Q 和 E 同 A 和 D"],
-		["Home","返回全球视角。点击图钉前往首都"],
+		["Home / G","返回全球视角 / 切换国家版图聚焦"],
 		["空格 / Tab","暂停或继续 / 切换速度"],
 		["[   ]","缩小或放大笔刷半径"],
 		["N / B / V","国家与聚落 / 国界 / 外交路线"],
@@ -293,7 +334,7 @@ func _history() -> void:
 		var row := _row(list,43)
 		_click(row,"nation%d"%id,0,0,471,42)
 		_arms(row,id,6,5,32)
-		_text(row,v.name,47,0,96,42,15,CREAM,true)
+		_fit(row,v.name,47,0,92,42,15,CREAM,true)
 		for i in 4:
 			_text(row,str([v.pop,v.towns,v.food,v.wood][i]),[135,216,291,378][i],0,84,42,16,CREAM,true,true)
 	if ids.is_empty():
@@ -386,17 +427,51 @@ func _notice(list: VBoxContainer, msg: String) -> void:
 	var l := _text(list,msg,0,0,100,45,16,SOFT,false,true)
 	l.custom_minimum_size.y = 58
 
-func _ranked(fallen: bool) -> Array:
+func _ranked(fallen: bool, metric := "pop") -> Array:
 	var order := PackedInt64Array()
 	for i in world.villages.size():
 		var pop: int = world.villages[i].pop
 		if (pop == 0) == fallen:
-			order.append((-pop << 32) + i)
+			var number := pop
+			match metric:
+				"area","limit": number = _capacity(i)[metric]
+				"lands": number = _land_count(i)
+				"towns": number = world.villages[i].towns
+			order.append((-number << 32) + i)
 	order.sort()
 	var ids := []
 	for value in order:
 		ids.append(value & 0xffffffff)
 	return ids
+
+func _capacity(id:int) -> Dictionary:
+	if not capacities.has(id):
+		var v = world.villages[id]
+		capacities[id] = world.capacity(id) if world.has_method("capacity") and v.pop>0 else {"housing":0,"land":0,"food":0,"limit":0,"area":0,"reason":"暂无数据"}
+	return capacities[id]
+
+func _governance(id:int) -> Dictionary:
+	if not state_info.has(id):
+		var civil = world.get("civil")
+		state_info[id] = civil.governance(world,id) if civil and civil.has_method("governance") and world.villages[id].pop>0 else {"title":"—","lands":0,"autonomy":0,"cohesion":0}
+	return state_info[id]
+
+func _land_index() -> PackedInt32Array:
+	var navy = world.get("navy")
+	if navy and navy.get("atlas"):
+		return navy.atlas.land
+	return PackedInt32Array()
+
+func _land_count(id:int) -> int:
+	if mapped_lands.has(id):
+		return mapped_lands[id]
+	var land := _land_index()
+	var regions := {}
+	for hub in world.villages[id].hubs:
+		if hub>=0 and hub<land.size() and land[hub]>0:
+			regions[land[hub]]=true
+	mapped_lands[id] = regions.size() if not regions.is_empty() else _governance(id).lands
+	return mapped_lands[id]
 
 func _journal(frame: Control, entries: Array, w:int,h:int) -> void:
 	var list := _scroll(frame,14,12,w-26,h-24)
@@ -469,35 +544,53 @@ func _nations() -> void:
 	_button("sea_-1","航海志",692,23,120,42)
 	_button("history","星球编年史",828,23,136,42)
 	_text(page,"全球人口 %d    ·    自由居民 %d" % [world.people.size(),_free_count()],284,21,396,44,17,SOFT,true)
-	var live := _ranked(false)
+	var live := _ranked(false,ranking if overview_tab in [0,3] else "pop")
 	var fallen := _ranked(true)
+	var empires := []
 	var towns := 0
 	for id in live:
 		towns += world.villages[id].hubs.size()
-	var counts := [live.size(),towns,fallen.size()]
-	for i in 3:
-		var btn := _button("list_%d"%i,"%s   %d" % [["国家","聚落","消亡"][i],counts[i]],32+164*i,104,152,43)
+		if world.villages[id].hubs.size()>1 and _land_count(id)>1:
+			empires.append(id)
+	var counts := [live.size(),towns,fallen.size(),empires.size(),live.size()]
+	var tabs := [0,3,1,4,2]
+	for j in tabs.size():
+		var i: int = tabs[j]
+		var caption := "%s  %d" % [["国家","聚落","消亡","跨海","政务"][i],counts[i]]
+		var btn := _button("list_%d"%i,"政务" if i==4 else caption,32+143*j,104,133,43)
 		if i == overview_tab:
 			btn.add_theme_stylebox_override("normal",_style(Color("#266458"),12,MINT))
 			btn.add_theme_color_override("font_color",GOLD)
-	_search("nations",763,104,"国家、领袖、信仰或政体")
+	_search("nations",763,104,"国名、称号、领袖或信仰")
 	var frame := _box(page,32,167,1076,519,NIGHT)
 	var list := _scroll(frame,12,57,1052,452)
-	var ids := live if overview_tab != 2 else fallen
+	var ids := empires if overview_tab==3 else (live if overview_tab != 2 else fallen)
+	var compare := overview_tab in [0,3]
 	var names := ["国家","政体","领袖","人口","聚落","科技","外交"]
 	if overview_tab == 2:
 		names = ["国家","政体","领袖","建国","消亡","科技","战死"]
 	if overview_tab == 1:
 		names = ["所属国家","聚落","坐标","人口","住房","农田","粮食"]
 	var xx := [72,208,352,490,585,673,764]
+	if compare:
+		names = ["国家","规模","人口","承载","聚落","陆块","国土格"]
+		xx = [72,237,379,479,581,667,750]
 	for j in names.size():
-		_text(frame,names[j],xx[j]+12,6,142,43,17,SOFT,true)
+		if compare and j>=2:
+			var metric: String = ["pop","limit","towns","lands","area"][j-2]
+			var selected := ranking==metric
+			var sort_btn := _button("rank_"+metric,names[j]+(" ↓" if selected else ""),xx[j]+29,172,94 if j==6 else 78,37)
+			sort_btn.add_theme_font_size_override("font_size",16)
+			sort_btn.add_theme_color_override("font_color",GOLD if selected else SOFT)
+			sort_btn.add_theme_stylebox_override("normal",_style(INK if selected else Color("#133745"),10))
+		else:
+			_text(frame,names[j],xx[j]+12,6,142,43,17,SOFT,true)
 	_box(frame,22,47,1032,1,EDGE,0)
 	# Flat integer pairs keep off-page settlements free of Node and StyleBox allocations.
 	var matches := PackedVector2Array()
 	for id in ids:
 		var v = world.villages[id]
-		if not nation_query.is_empty() and not (nation_query in v.name or nation_query in v.leader or nation_query in v.faith or nation_query in v.government):
+		if not nation_query.is_empty() and not (nation_query in v.name or nation_query in v.leader or nation_query in v.faith or nation_query in v.government or nation_query in _governance(id).title):
 			continue
 		if overview_tab == 1:
 			for i in v.hubs.size():
@@ -505,9 +598,9 @@ func _nations() -> void:
 		else:
 			matches.append(Vector2(id,0))
 	if matches.is_empty():
-		var msg: String = ["四位或更多自由居民聚集、资源充足后可建立国家。你也可以用移民笔刷安置居民。","还没有聚落。","尚未有国家消亡。"][overview_tab]
+		var msg: String = ["四位或更多自由居民聚集、资源充足后可建立国家。你也可以用移民笔刷安置居民。","还没有聚落。","尚未有国家消亡。","尚未有国家在多个陆块建立聚落。","尚无国家政务记录。"][overview_tab]
 		_notice(list,msg if counts[overview_tab] == 0 else "找不到符合条件的国家。请换个关键词试试。")
-	var hint: String = ["按人口排序，点击国名查看国家档案","人口与资源为全国合计","点击国名查阅已消亡国家的档案"][overview_tab]
+	var hint: String = ["点击表头排序，点击国名查看人口与版图","人口与资源为全国合计","点击国名查阅已消亡国家的档案","跨海国家在多个独立陆块设有聚落","点击国名查阅政治、科技与外交"][overview_tab]
 	var offset := _pages("nations",matches.size(),8,hint)
 	for slot in range(offset,mini(offset+8,matches.size())):
 		var id := int(matches[slot].x)
@@ -525,6 +618,10 @@ func _nations() -> void:
 			state = "贸易 %d" % v.partners.size()
 		var location := "village%d"%id
 		var cells := [v.name,v.government,v.leader,v.pop,v.towns,v.techs.size(),state]
+		if compare:
+			var cap := _capacity(id)
+			var gov := _governance(id)
+			cells = [v.name,gov.title,v.pop,cap.limit,v.towns,gov.lands,cap.area]
 		if overview_tab == 2:
 			cells = [v.name,v.government,v.leader,v.founded,v.fallen if v.fallen else "—",v.techs.size(),v.deaths]
 		if overview_tab == 1:
@@ -533,9 +630,12 @@ func _nations() -> void:
 			cells = [v.name,"首都" if hub==v.center else "聚落 %d"%(i+1),_coord(hub),v.pop,v.houses,v.farms,v.food]
 		for j in cells.size():
 			var color := CREAM
-			if j==6 and overview_tab == 0:
+			if j==6 and overview_tab == 4:
 				color = MINT if v.wars.is_empty() else CURVES[0]
-			_text(row,str(cells[j]),xx[j],0,150,52,17,color,j==0)
+			if compare and j==1 and cells[5]>1: color=GOLD
+			if compare and j==3: color=CURVES[0] if v.pop>cells[3] else MINT
+			var col_width: int = (xx[j+1] if j+1<xx.size() else 866)-xx[j]-9
+			_fit(row,str(cells[j]),xx[j],0,col_width,52,17,color,j==0)
 		_click(row,"nation%d"%id,873,0,73,52,"档案")
 		if overview_tab != 2:
 			_click(row,location,952,0,77,52,"定位")
@@ -546,19 +646,30 @@ func _nation(id: int) -> void:
 		return
 	var v = world.villages[id]
 	var alive: bool = v.pop>0
+	if dossier!=id:
+		policy_view = overview_tab==4 or not alive
+		dossier = id
+		holdings_page = 0
+		overseas_only = false
+		world_map = false
 	_sheet(1140,795,"国家档案","nations")
+	_button("profile_switch","人口与版图" if policy_view else "政务与科技",268,23,162,42,false,not alive)
 	var fleet_info := "航海志    %d 港   %d 船   ›" % [_ports_of(id), _ships_of(id)]
 	_button("sea_%d"%id,fleet_info,446,23,212,42)
 	_button("nations","国家与聚落",674,23,138,42)
 	_button("village%d"%id,"前往首都" if alive else "已消亡",828,23,136,42,false,not alive)
 	var hero := _box(page,32,105,1076,113,NIGHT.lerp(v.color,0.12),18,v.color.darkened(0.35))
 	_arms(hero,id,17,10,91)
-	_text(hero,v.name,126,12,214,48,29,CREAM,true)
+	_fit(hero,v.name,118,11,204,48,29,CREAM,true)
 	var era := "建于第 %d 年"%v.founded
 	if not alive:
 		era = "第 %d 年 至 第 %d 年" % [v.founded,v.fallen]
-	_text(hero,era,126,62,216,31,16,SOFT)
+	if alive: era = _governance(id).title+"  ·  "+era
+	_fit(hero,era,119,62,207,31,16,SOFT)
 	_box(hero,329,24,1,65,EDGE,0)
+	if not policy_view:
+		_realm(id,hero)
+		return
 	for i in 6:
 		var x := 345+i*119
 		_text(hero,["人口","聚落","住房","农田","粮食","木材"][i],x,14,114,34,16,SOFT,true,true)
@@ -608,7 +719,7 @@ func _nation(id: int) -> void:
 			_click(row,"nation%d"%peer,0,0,304,53)
 			_text(row,title,10,0,64,53,16,color,true)
 			_arms(row,peer,83,9,35)
-			_text(row,world.villages[peer].name,132,0,156,53,17,CREAM,true)
+			_fit(row,world.villages[peer].name,132,0,141,53,17,CREAM,true)
 			_text(row,"›",280,0,19,53,24,SOFT)
 	_text(page,"国家纪事",33,514,330,42,20,MINT,true)
 	var frame := _box(page,32,565,629,197,NIGHT)
@@ -620,7 +731,7 @@ func _nation(id: int) -> void:
 	if v.hubs.is_empty() or not alive:
 		_notice(list,"目前没有活跃聚落。")
 	else:
-		for i in v.hubs.size():
+		for i in mini(8,v.hubs.size()):
 			var hub: int = v.hubs[i]
 			var row := _row(list,52)
 			_click(row,"hub%d"%hub,0,0,385,52)
@@ -629,6 +740,9 @@ func _nation(id: int) -> void:
 			_text(row,"%d, %d"%[hub%world.SIZE,floori(float(hub)/world.SIZE)],166,0,123,52,16,SOFT)
 			_sprite(row,"pin",300,14,24)
 			_text(row,"定位",330,0,50,52,16,GOLD,true)
+		if v.hubs.size()>8:
+			var row := _row(list,52)
+			_click(row,"profile_switch",0,0,385,52,"查看全部 %d 座聚落  ›"%v.hubs.size())
 
 func _bar(parent:Control,x:int,y:int,w:int,progress:int,color:Color) -> void:
 	_box(parent,x,y,w,8,INK,4)
@@ -679,7 +793,8 @@ func _fleet() -> void:
 			continue
 		var home: int = ship.home
 		ships_per_port[home] = ships_per_port.get(home,0)+1
-		if fleet_query.is_empty() or fleet_query in _flag_name(ship.clan) or fleet_query in str(ship.id) or fleet_query in _flag_name(ship.other) or fleet_query in SHIP_NAMES[maxi(0,SHIP_TYPES.find(ship.kind))]:
+		var task: String = "迁居" if ship.get("domestic",false) else SHIP_NAMES[maxi(0,SHIP_TYPES.find(ship.kind))]
+		if fleet_query.is_empty() or fleet_query in _flag_name(ship.clan) or fleet_query in str(ship.id) or fleet_query in _flag_name(ship.other) or fleet_query in task:
 			fleet_ids.append(ship)
 	for cell in navy.ports:
 		var port = navy.ports[cell]
@@ -689,7 +804,7 @@ func _fleet() -> void:
 			port_ids.append(cell)
 	if scoped:
 		_arms(page,fleet_scope,244,21,44)
-		_text(page,_flag_name(fleet_scope)+"船队",298,22,148,44,18,CREAM,true)
+		_fit(page,_flag_name(fleet_scope)+"船队",298,22,178,44,18,CREAM,true)
 		_button("sea_-1","查看全球",486,23,140,42)
 	else:
 		_text(page,"第 %d 年    ·    全球航运记录" % [floori(world.elapsed/60)+1],238,22,393,44,17,SOFT,true)
@@ -704,6 +819,8 @@ func _fleet() -> void:
 	illustration.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	illustration.size = Vector2(352,116)
 	_text(art,"全球累计",339,8,440,28,15,SOFT,true)
+	if navy.get("resettled") != null:
+		_text(art,"国内跨海迁居  %d 人"%navy.resettled,735,8,312,28,15,MINT,true).horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
 	for i in SHIP_TYPES.size():
 		var x := 335+i*182
 		_sprite(art,SHIP_ICONS[i],x,51,40)
@@ -750,6 +867,9 @@ func _fleet() -> void:
 			var kind := maxi(0,SHIP_TYPES.find(ship.kind))
 			badge = SHIP_ICONS[kind]
 			var destination := _flag_name(ship.other) if ship.other>=0 else _coord(ship.target)
+			var domestic: bool = ship.get("domestic",false)
+			if domestic:
+				destination = _coord(ship.target)
 			if ship.returning:
 				destination = "返航  "+_coord(ship.home)
 			elif ship.get("boarding",false):
@@ -757,7 +877,7 @@ func _fleet() -> void:
 			elif ship.get("overseas",false):
 				destination = "跨海  ·  "+destination
 			var goods := "%s %d"%[ship.goods,ship.amount] if ship.amount>0 and ship.goods!="" else "—"
-			values = [str(ship.id),SHIP_NAMES[kind],destination,str(ship.passengers.size()),goods]
+			values = [str(ship.id),"迁居" if domestic else SHIP_NAMES[kind],destination,str(ship.passengers.size()),goods]
 		else:
 			var cell: int = port_ids[idx]
 			var port = navy.ports[cell]
@@ -774,11 +894,121 @@ func _fleet() -> void:
 			values = ["第 %d 年"%port.built,_coord(cell),state,reach,_coord(port.hub)]
 		_click(row,"nation%d"%clan,0,0,178,52)
 		_arms(row,clan,13,4,44)
-		_text(row,_flag_name(clan),68,0,110,52,17,CREAM,true)
+		_fit(row,_flag_name(clan),68,0,105,52,17,CREAM,true)
 		_click(row,jump,185,0,739,52)
 		_sprite(row,badge,columns[2]-12,11,30)
 		for j in 5:
 			var x: int = columns[j+1]-12+(37 if j==1 else 0)
-			_text(row,values[j],x,0,150,52,16,GOLD if j==1 else CREAM,j==1)
+			_fit(row,values[j],x,0,178 if j==2 else 110,52,16,GOLD if j==1 else CREAM,j==1)
 		_click(row,jump,933,0,106,52,"跟随  ›" if view_ships else "定位  ›")
 
+
+func _realm(id:int, hero:Control) -> void:
+	var v = world.villages[id]
+	var cap := _capacity(id)
+	var gov := _governance(id)
+	var nation_data := [v.pop,cap.limit,cap.area,v.towns,gov.lands,gov.autonomy]
+	for i in nation_data.size():
+		var x := 343+i*120
+		var tone := CREAM
+		if i==1:
+			tone = MINT if cap.limit>=v.pop else CURVES[0]
+		if i==4 and gov.lands>1: tone=GOLD
+		_text(hero,["人口","承载人数","领土格数","聚落","陆块","自治聚落"][i],x,14,114,34,16,SOFT,true,true)
+		_text(hero,str(nation_data[i]),x,47,114,48,25,tone,true,true)
+	_text(page,"领土分布",34,224,136,49,20,MINT,true)
+	_text(page,"星标为首都，点击标记定位",144,224,212,49,15,SOFT)
+	_button("profile_zoom","局部地图" if world_map else "全球地图",373,231,118,37)
+	_button("realm%d"%id,"聚焦版图",502,231,134,37)
+	_box(page,32,277,605,217,NIGHT,13)
+	if not v.hubs.is_empty() and world.get("elevation")!=null:
+		territory_chart=TerritoryMap.new()
+		page.add_child(territory_chart)
+		territory_chart.position=Vector2(38,283)
+		territory_chart.size=Vector2(593,205)
+		territory_chart.clip_contents=true
+		territory_chart.setup(world,id,bold,world_map)
+		territory_chart.locate.connect(func(cell): action.emit("hub%d"%cell))
+	else:
+		_text(page,"暂无定居点",34,324,601,115,18,SOFT,true,true)
+
+	_text(page,"人口承载",657,224,183,49,20,MINT,true)
+	_fit(page,"当前瓶颈  ·  "+str(cap.reason),832,225,273,48,17,GOLD,true).horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+	var carrying := _box(page,655,277,453,217,NIGHT)
+	var margins := [cap.housing,cap.land,cap.food]
+	var ceiling := maxi(1,maxi(v.pop,margins.max()))
+	for i in 3:
+		var y := 12+48*i
+		var n: int = margins[i]
+		var color := CURVES[0] if n<v.pop else GOLD if n==cap.limit else MINT
+		_sprite(carrying,["house","borders","food"][i],17,y+7,30)
+		_text(carrying,["住房","土地","粮食"][i],54,y+1,54,40,16,CREAM,true)
+		_bar(carrying,107,y+18,230,roundi(100.*n/ceiling),color)
+		var x := 107+roundi(230.*v.pop/ceiling)
+		_box(carrying,x-1,y+12,3,20,CREAM,1)
+		_text(carrying,"%d 人"%n,344,y+1,92,40,16,color,true).horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+	_box(carrying,18,158,417,1,EDGE,0)
+	_text(carrying,"白线为当前人口",19,164,198,42,15,SOFT)
+	var remaining: int = cap.limit-v.pop
+	var report := ("超出承载 %d 人"%-remaining) if remaining<0 else "国内余量 %d 人"%remaining
+	_text(carrying,report,204,164,231,42,17,CURVES[0] if remaining<0 else MINT,true).horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+
+	_text(page,"聚落名录",34,497,130,55,20,MINT,true)
+	var land := _land_index()
+	var home_land := land[v.center] if v.center>=0 and v.center<land.size() else 0
+	var territories := {home_land:0}
+	var hubs := []
+	for i in v.hubs.size():
+		var at: int = v.hubs[i]
+		var region := land[at] if at>=0 and at<land.size() else 0
+		if region==0: region=home_land
+		if not territories.has(region):
+			territories[region]=territories.size()
+		if overseas_only and region==home_land: continue
+		hubs.append(Vector3i(territories[region],i,at))
+	hubs.sort()
+	var last := maxi(0,ceili(hubs.size()/4.)-1)
+	holdings_page=clampi(holdings_page,0,last)
+	_button("profile_filter","全部聚落" if overseas_only else "仅看海外",209,506,131,38,false,gov.lands<2)
+	_button("profile_prev","上页",359,506,78,38,false,holdings_page==0)
+	_text(page,"%d / %d"%[holdings_page+1,last+1],438,502,117,45,16,GOLD,true,true)
+	_button("profile_next","下页",558,506,78,38,false,holdings_page==last)
+	var book := _box(page,32,553,605,210,NIGHT)
+	if hubs.is_empty():
+		_text(book,"暂无聚落",0,54,604,110,17,SOFT,false,true)
+	for j in mini(4,hubs.size()-holdings_page*4):
+		var record: Vector3i = hubs[holdings_page*4+j]
+		var row := _click(book,"hub%d"%record.z,10,9+49*j,585,45)
+		var seat: bool = record.z==v.center
+		var civil = world.get("civil")
+		var autonomous: bool = civil!=null and civil.has_method("autonomous") and civil.autonomous(world,id,record.z)
+		_sprite(row,"nations" if seat else "house",11,8,28)
+		_text(row,"首都" if seat else "聚落 %d"%(record.y+1),52,0,101,45,16,CREAM,true)
+		_text(row,"本土" if record.x==0 else "海外 %d"%record.x,158,0,107,45,16,GOLD if record.x>0 else SOFT,true)
+		_text(row,"自治" if autonomous else "直辖",274,0,71,45,16,MINT if autonomous else CREAM)
+		_text(row,_coord(record.z),349,0,136,45,16,SOFT)
+		_sprite(row,"pin",499,10,24)
+		_text(row,"定位",532,0,51,45,16,GOLD,true)
+		row.mouse_entered.connect(_mark_hub.bind(record.y))
+		row.mouse_exited.connect(_mark_hub.bind(-1))
+	_text(page,"治理与储备",657,497,162,55,20,MINT,true)
+	_fit(page,v.government+"  ·  "+v.leader,831,497,275,55,17,CREAM,true).horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+	var government := _box(page,655,553,453,210,NIGHT)
+	for i in 2:
+		var value: int = [gov.cohesion,v.stability][i]
+		var color := MINT if value>=65 else GOLD if value>=40 else CURVES[0]
+		var y := 12+39*i
+		_text(government,["凝聚力","稳定度"][i],21,y,82,36,16,CREAM,true)
+		_bar(government,108,y+14,240,value,color)
+		_text(government,"%d%%"%value,354,y,80,36,17,color,true).horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+	_box(government,18,96,417,1,EDGE,0)
+	for i in 6:
+		var x := 21+141*(i%3)
+		var y := 106+43*floori(i/3.)
+		_text(government,["住房","农田","仓库","粮食","木材","哨塔"][i],x,y,45,40,15,SOFT)
+		_fit(government,str([v.houses,v.farms,v.barns,v.food,v.wood,v.towers][i]),x+49,y,80,40,17,CREAM,true)
+
+func _mark_hub(index:int) -> void:
+	if is_instance_valid(territory_chart):
+		territory_chart.highlighted=index
+		territory_chart.queue_redraw()
