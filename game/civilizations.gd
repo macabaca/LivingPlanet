@@ -66,6 +66,141 @@ func record(s, ids: Array, message: String) -> void:
 		history.append(s.events.back())
 		if history.size() > 32: history.pop_front()
 
+# A summary is always read-only. Opening a country page cannot consume
+# randomness, advance unrest or change the outcome of a later save.
+func governance(s,k:int) -> Dictionary:
+	var report := _institutions(s,k,false)
+	return {"autonomy":report.autonomy,"cohesion":report.cohesion,
+		"title":report.title,"lands":report.lands}
+
+func _span(v:Dictionary,administration:int) -> int:
+	var span:=21+6*administration
+	if v.leader_trait=="远见": span+=9
+	if v.government=="世袭王国": span+=7
+	return span
+
+func _administration(tech:Array) -> int:
+	var total:=0
+	for name in ["文字","商路","城防","医学","星历"]:
+		if name in tech: total+=1
+	return total
+
+func autonomous(s,k:int,hub:int) -> bool:
+	if k<0 or k>=s.villages.size() or hub<0 or hub>=s.CELLS or s.owners[hub]!=k or s.objects[hub]!=7: return false
+	var v:Dictionary=s.villages[k]
+	if hub==v.center:return false
+	var islands:PackedInt32Array=s.navy.atlas.land
+	if islands.size()==s.CELLS and islands[hub]>0 and islands[hub]!=islands[v.center]: return true
+	var span:=_span(v,_administration(v.techs))
+	return s._distance_sq(v.center,hub)>span*span
+
+func _institutions(s,k:int,with_districts:bool) -> Dictionary:
+	var blank := {"autonomy":0,"cohesion":0,"title":"流亡国","lands":0,
+		"districts":{},"overseas":0,"isolated":0,"distress":0}
+	if k<0 or k>=s.villages.size(): return blank
+	var v:Dictionary=s.villages[k]
+	if v.pop<=0:
+		blank.title="已灭亡"
+		return blank
+	if v.hubs.is_empty(): return blank
+	var islands:PackedInt32Array=s.navy.atlas.land
+	var mapped:bool=islands.size()==s.CELLS
+	# A world loaded before its first coastal survey is treated as one
+	# mainland. No breakaway can be caused by a missing chart.
+	var home:int=islands[v.center] if mapped else 0
+	var tech:Array=v.techs
+	var administration:=_administration(tech)
+	var commerce:bool=v.government=="商人共和"
+	var council:bool=v.government=="氏族议会"
+	var diversity:float=clampf(1.0-float(v.converts)/maxi(v.pop,1),0.0,1.0)
+	var span:=_span(v,administration)
+	var harbors:={}
+	var lands:={}
+	var groups:={}
+	var sea_power:=0
+	if "造船" in tech: sea_power+=1
+	if "航海" in tech: sea_power+=2
+	if "远洋" in tech: sea_power+=3
+	if mapped and v.towns>1:
+		for at in s.navy.ports:
+			var dock:Dictionary=s.navy.ports[at]
+			if dock.clan!=k or at<0 or at>=islands.size(): continue
+			if islands[at]>0: harbors[islands[at]]=true
+	var foreign:=0
+	var remote:=0
+	var self_rule:=0
+	var strain:=0.0
+	for hub in v.hubs:
+		var land:int=islands[hub] if mapped else home
+		if land<=0:land=home
+		lands[land]=true
+		if hub==v.center: continue
+		var off:bool=land!=home
+		var d:int=s._distance_sq(v.center,hub)
+		var far:bool=d>span*span
+		var isolated:bool=off and (not harbors.has(home) or not harbors.has(land) or sea_power<3)
+		if off: foreign+=1
+		if isolated: remote+=1
+		var autonomous:bool=off or far
+		if autonomous: self_rule+=1
+		if off:
+			strain+=maxf(0.0,6.0-sea_power)
+			if isolated: strain+=16.0
+		elif far: strain+=5.0
+		if with_districts:
+			# A detached island forms one province. On the home landmass a
+			# dissatisfied frontier town gets its own council instead.
+			var key:int=land if off else -hub-1
+			if not groups.has(key):
+				groups[key]={"seat":hub,"overseas":off,"isolated":isolated,"far":far,"hubs":[]}
+			groups[key].hubs.append(hub)
+	var score:=72+administration*3
+	var autonomy_ratio:=float(self_rule)/maxi(1,v.towns-1)
+	# Delegation scales with the number of communities. The distance burden
+	# is a weighted average, never an ever-growing tax on each new town.
+	score-=roundi(strain/maxi(1,v.towns-1))
+	if council: score+=4+roundi(autonomy_ratio*6.0)
+	elif commerce:
+		score+=mini(7,v.partners.size()*2)
+		if foreign>remote: score+=4
+	elif v.government=="世袭王国":
+		score+=4 if v.leader_id>0 else -7
+	elif v.government=="神权领地": score+=6 if diversity<0.2 else -3
+	if v.leader_id<=0: score-=4
+	match v.leader_trait:
+		"远见": score+=5
+		"仁善": score+=6
+		"经商": score+=4 if not v.partners.is_empty() else 1
+		"虔诚": score+=4 if diversity<0.18 else -2
+		"好战": score+=2 if v.wars.is_empty() else -2
+	score-=roundi(diversity*(23 if v.government=="神权领地" else (8 if council else 12)))
+	if not v.allies.is_empty(): score+=2
+	var distress:=0
+	var pop:int=maxi(1,v.pop)
+	var stock:float=float(v.food)/pop
+	if stock>=0.85: score+=5
+	elif stock<0.24: distress+=8
+	if v.wood>=v.towns*3: score+=3
+	if v.hunger>0: distress+=mini(34,7+v.hunger*3)
+	if v.wood<=0: distress+=3
+	if pop>8 and s.has_method("capacity"):
+		var cap:Dictionary=s.capacity(k)
+		var shortage:=clampf(1.0-float(cap.limit)/pop,0.0,1.0)
+		distress+=roundi(23.0*shortage)
+	# Widely spaced hamlets require enough residents to staff a council.
+	if v.towns>=3: distress+=clampi(21-roundi(4.0*pop/v.towns),0,17)
+	if not v.wars.is_empty(): distress+=8
+	distress+=mini(32,v.unrest)+int(v.get("fatigue",0))+int(v.get("expansion",0))
+	score=clampi(score-distress,0,100)
+	var title:="城邦"
+	if lands.size()>1:
+		title="跨海帝国" if v.towns>=6 and pop>=75 else "群岛国家"
+	elif v.towns>=8 and pop>=96: title="大陆帝国"
+	elif v.towns>=3: title="区域国家"
+	elif v.towns>1: title="城镇联盟"
+	return {"autonomy":self_rule,"cohesion":score,"title":title,"lands":lands.size(),
+		"overseas":foreign,"isolated":remote,"districts":groups,"distress":distress}
+
 func _select_research(s, v: Dictionary) -> void:
 	v.research = ""
 	v.progress = 0
@@ -166,18 +301,41 @@ func _contact(s,k:int,v:Dictionary) -> void:
 	var candidate := -1
 	var best := 2147483647
 	var route := Vector2i(-1,-1)
-	for b in s.villages.size():
-		var other: Dictionary = s.villages[b]
-		if b == k or other.pop==0 or other.towns==0 or b in v.wars: continue
-		if s._distance_sq(v.center, other.center)>6400: continue
-		var pair := _near_pair(s,k,b)
-		var d: int = s._distance_sq(pair.x,pair.y)
-		if d > (1600 if "星历" in v.techs else 961): continue
+	# Diplomacy starts at the frontier, even if two capitals are oceans
+	# apart. Rotate through a few local sectors at each diplomatic meeting.
+	var cursor:int=v.get("envoy",0)
+	var nearby:={}
+	var range_sq:=1600 if "星历" in v.techs else 961
+	var span:int=s.SIZE>>4
+	var checked:=mini(8,v.hubs.size())
+	for step in checked:
+		var origin:int=v.hubs[(cursor+step)%v.hubs.size()]
+		var bin:int=s._bin(origin)
+		var limit:=3 if range_sq==1600 else 2
+		for dz in range(-limit,limit+1):
+			var row:int=bin-bin%span+dz*span
+			for dx in range(-limit,limit+1):
+				var pos:int=row+posmod(bin%span+dx,span)
+				if not s._hub_bins.has(pos):continue
+				for dest in s._hub_bins[pos]:
+					var owner:int=s.owners[dest]
+					if owner<0 or owner==k or owner in v.wars or s.villages[owner].pop==0: continue
+					var dist:int=s._distance_sq(origin,dest)
+					if dist>range_sq:continue
+					if not nearby.has(owner) or dist<nearby[owner].z:
+						nearby[owner]=Vector3i(origin,dest,dist)
+	v.envoy=(cursor+checked)%v.hubs.size()
+	# Dictionary insertion order changes after restoring the spatial index.
+	var neighbors:=nearby.keys()
+	neighbors.sort()
+	for b in neighbors:
+		var pair:Vector3i=nearby[b]
+		var d:int=pair.z
 		var penalty: int = (400 if b in v.allies else 0) + s._rng.randi_range(0,140)
 		if d + penalty < best:
 			best = d + penalty
 			candidate = b
-			route = pair
+			route = Vector2i(pair.x,pair.y)
 	if candidate < 0: return
 	var b := candidate
 	var other: Dictionary = s.villages[b]
@@ -192,6 +350,7 @@ func _contact(s,k:int,v:Dictionary) -> void:
 	if s._distance_sq(route.x,route.y)<169: threat += 0.21
 	if v.food < v.pop or v.wood < 5: threat += 0.10
 	if v.leader_trait=="仁善" or v.government=="商人共和": threat -= 0.15
+	if v.get("expansion",0)>16 or v.stability<50:threat*=0.24
 	if v.wars.is_empty() and other.wars.is_empty() and not allied and v.pop>=9 and s.elapsed>=maxf(v.peace_until,other.peace_until) and s._rng.randf()<threat:
 		_relationship(s,k,b,"partners",false)
 		_relationship(s,k,b,"wars",true)
@@ -283,67 +442,135 @@ func fall(s,k:int) -> void:
 	record(s,[k],v.name+"灭亡，遗民流散")
 	s._borders_dirty = true
 
-func _transfer(s,from:int,to:int,hub:int) -> void:
-	var old: Dictionary = s.villages[from]
-	var next: Dictionary = s.villages[to]
-	var whole: bool = old.towns == 1
-	var assets := []
-	var members := []
+# A province can contain several towns on one island. Resolve ownership
+# against the old boundaries before moving a single person or building.
+func _district(s,from:int,seats:Array) -> Dictionary:
+	var old:Dictionary=s.villages[from]
+	var all_towns:bool=seats.size()==old.hubs.size()
+	var belongs:={}
+	for h in seats: belongs[h]=true
+	var land:PackedInt32Array=s.navy.atlas.land
+	var province:=0
+	if not all_towns and land.size()==s.CELLS:
+		province=land[seats.front()]
+		for h in old.hubs:
+			if belongs.has(h)!=(land[h]==province):
+				province=0
+				break
+	var people:=[]
+	var assets:=[]
 	for i in old.assets:
-		if whole or s._nearest(from,i)==hub: assets.append(i)
+		if all_towns or (land[i]==province if province else belongs.has(s._nearest(from,i))):
+			assets.append(i)
 	for p in s.members[from].values():
-		if whole or s._nearest(from,s._cell(p))==hub:
-			members.append(p)
-	var share := 1.0 / maxf(1.0,float(old.towns))
-	for kind in ["food","wood"]:
-		var amount := roundi(share * old[kind])
-		old[kind] -= amount
-		next[kind] += amount
-	for i in assets:
-		var crop: int = s._fields.get(i,-1)
-		s._set_object(i,s.objects[i],to)
-		if crop >= 0: s._fields[i] = crop
-	for p in members:
-		if p.get("aboard",0)==0: s._cancel(p)
-		s.change_clan(p,to)
-	if old.pop == 0: fall(s,from)
+		if all_towns:
+			people.append(p)
+		elif p.get("aboard",0)==0:
+			var i:int=s._cell(p)
+			if land[i]==province if province else belongs.has(s._nearest(from,i)):
+				people.append(p)
+	return {"members":people,"assets":assets,"seats":seats,"whole":all_towns}
 
-func _revolt(s,k:int,v:Dictionary,members:Array) -> void:
-	if s.villages.size() >= s.MAX_NATIONS or v.towns < 2 or not v.wars.is_empty() or s.elapsed<v.independence: return
-	if v.stability > 47 or v.pop < 12: return
-	var hub: int = v.hubs.back()
-	var district := []
-	for p in members:
-		if s._nearest(k,s._cell(p))==hub: district.append(p)
-	if district.size()<3 or district.size()>members.size()-4: return
-	var b: int = s.villages.size()
-	s._found(b,hub,district)
-	var republic: Dictionary = s.villages[b]
-	republic.founder = k
-	republic.culture = v.culture
-	republic.faith = district.front().faith
-	republic.government = "商人共和" if v.government!="商人共和" else "氏族议会"
-	republic.techs = v.techs.duplicate()
+func _cede(s,from:int,to:int,district:Dictionary) -> void:
+	var old:Dictionary=s.villages[from]
+	var next:Dictionary=s.villages[to]
+	var share:float=0.6*district.members.size()/maxi(1,old.pop)+0.4*district.seats.size()/maxi(1,old.towns)
+	for kind in ["food","wood"]:
+		var amount:=clampi(roundi(share*old[kind]),0,old[kind])
+		old[kind]-=amount
+		next[kind]+=amount
+	for i in district.assets:
+		var crop:int=s._fields.get(i,-1)
+		s._set_object(i,s.objects[i],to)
+		if crop>=0:s._fields[i]=crop
+	for p in district.members:
+		if p.get("aboard",0)>0:
+			# When the last hub changes hands, repatriate its departing crew
+			# instead of leaving land agents standing in the open ocean.
+			var home:int=district.seats.front()
+			p.x=float(home%s.SIZE)
+			p.z=floorf(float(home)/s.SIZE)
+			p.aboard=0
+		s._cancel(p)
+		s.change_clan(p,to)
+	for at in s.navy.ports:
+		var port:Dictionary=s.navy.ports[at]
+		if port.clan==from and port.get("hub",-1) in district.seats and port.has("water"):
+			s.navy._port_ok(s,at,port)
+	if old.pop==0:fall(s,from)
+
+func _transfer(s,from:int,to:int,hub:int) -> void:
+	if hub not in s.villages[from].hubs:return
+	_cede(s,from,to,_district(s,from,[hub]))
+	var next:Dictionary=s.villages[to]
+	# Conquest is costlier than founding. Good administration reduces the
+	# short-lived integration load, but cannot remove the cost entirely.
+	next.expansion=mini(36,next.get("expansion",0)+12-_administration(next.techs))
+
+func _revolt(s,k:int,v:Dictionary,report:Dictionary) -> void:
+	if v.towns<2:
+		v.councils={}
+		return
+	var previous:Dictionary=v.get("councils",{})
+	var fresh:={}
+	var candidate:Dictionary={}
+	var peak:=99
+	for province in report.districts.values():
+		var seat:int=province.seat
+		var drive:=floori((57.0-report.cohesion)/4.0)
+		if province.isolated:drive+=6
+		elif province.overseas:drive+=1
+		elif not province.far:drive-=3
+		if v.government=="氏族议会":drive-=2
+		if v.leader_trait=="仁善":drive-=1
+		if v.hunger>3:drive+=3
+		if v.stability<43:drive+=2
+		var old:int=previous.get(seat,0)
+		var tension:=clampi(old+clampi(drive,-10,10),0,100)
+		if tension>0:fresh[seat]=tension
+		if old<60 and tension>=60:
+			record(s,[k],v.name+("的海外自治领要求独立" if province.overseas else "的地方议会要求独立"))
+		var urgency:=tension+(5 if province.isolated else (2 if province.overseas else 0))
+		if tension>=100 and urgency>peak:
+			peak=urgency
+			candidate=province
+	v.councils=fresh
+	if candidate.is_empty() or s.elapsed<v.independence or v.pop<10 or not v.wars.is_empty():return
+	if s.villages.size()>=s.MAX_NATIONS:return
+	var district:=_district(s,k,candidate.hubs)
+	if district.members.size()<4 or district.members.size()>v.pop-4:
+		# An abandoned outpost cannot declare independence. Allow another
+		# viable district to be considered at the next meeting.
+		v.councils[candidate.seat]=55
+		return
+	var b:int=s.villages.size()
+	s._found(b,candidate.seat,district.members)
+	var republic:Dictionary=s.villages[b]
+	republic.founder=k
+	republic.faith=district.members.front().faith
+	republic.government="商人共和" if v.government!="商人共和" else "氏族议会"
+	republic.techs=v.techs.duplicate()
+	_cede(s,k,b,district)
 	_select_research(s,republic)
-	_transfer(s,k,b,hub)
-	elect(s,b,district,true)
-	v.stability = 77
-	v.independence = s.elapsed + 196
-	v.unrest = 0
-	republic.wood += 4
-	republic.food += 6
-	record(s,[k,b],republic.name+"脱离"+v.name+"独立")
+	elect(s,b,district.members,true)
+	republic.peace_until=s.elapsed+120
+	v.independence=s.elapsed+210
+	v.councils.erase(candidate.seat)
+	v.unrest=maxi(0,v.unrest-12)
+	v.stability=mini(76,v.stability+14)
+	v.expansion=0
+	record(s,[k,b],republic.name+"率%d座%s聚落脱离%s独立"%[district.seats.size(),"海外" if candidate.overseas else "",v.name])
 
 func _levy(s,v:Dictionary,members:Array) -> void:
 	if s.elapsed < v.levy: return
 	v.levy = s.elapsed + 17
 	var serving := 0
-	var need := clampi(floori(v.pop/5.0),2,6)
+	var need := clampi(floori(v.pop/5.0),2,6+_administration(v.techs))
 	for p in members:
 		if p.job=="soldier" and p.get("aboard",0)==0: serving += 1
 	var attempts := 0
 	for p in members:
-		if serving >= need or attempts >= 5: break
+		if serving >= need or attempts >= 7: break
 		if p.job in ["soldier","board"] or p.get("aboard",0)>0 or p.build or p.wet or p.cargo: continue
 		if s._distance_sq(s._cell(p),v.war_target)>1800: continue
 		s._cancel(p)
@@ -362,6 +589,8 @@ func _battle(s,a:int,b:int,force:Array,enemy:Array) -> void:
 	# and allies. Only units that actually reached the district can attack.
 	var attack := 1.4 + units.size() + mini(v.allies.size(),2) * 0.8
 	var defense := 1.7 + mini(foe.towers,3) * 0.55 + mini(foe.allies.size(),2) * 0.9
+	if foe.towns==1 and foe.stability>=65: defense+=1.25
+	if v.get("expansion",0)>20:attack*=0.80
 	if "冶铁" in v.techs: attack += 1.15
 	if "城防" in foe.techs: defense += 1.65
 	if v.leader_trait=="好战": attack += 0.85
@@ -388,7 +617,7 @@ func _battle(s,a:int,b:int,force:Array,enemy:Array) -> void:
 	if b not in v.wars: return
 	if won: v.war_score += 1
 	else: v.war_score = maxi(0,v.war_score-1)
-	if v.war_score < 2: return
+	if v.war_score < (3 if foe.towns==1 and foe.stability>=65 else 2): return
 	var district: int = v.war_target
 	_peace(s,a,b)
 	v.conquests += 1
@@ -413,17 +642,21 @@ func _religion(s,k:int,v:Dictionary,members:Array) -> void:
 func _politics(s,k:int,v:Dictionary,members:Array) -> void:
 	if v.leader_id==0 or s.elapsed >= v.term: elect(s,k,members)
 	_religion(s,k,v,members)
-	var target := 84 - maxi(0,v.towns-1)*12 - int(v.unrest)
-	if v.government=="世袭王国": target -= 9
-	if v.government=="氏族议会": target += 6
-	if v.leader_trait=="仁善": target += 6
-	if not v.wars.is_empty(): target -= 9
-	if v.food < v.pop: target -= 12
-	if v.wood==0: target -= 5
-	target -= roundi(27.0 * (1.0 - float(v.converts)/maxi(1,v.pop)))
-	if v.towns > 1:
-		target -= mini(16,floori(sqrt(float(s._distance_sq(v.center,v.hubs.back())))*0.62))
-	v.stability = clampi(v.stability+clampi(target-v.stability,-4,3),0,100)
+	# Only recent losses and rapid growth burden administration. Lifetime
+	# casualties remain historical data, not an irreversible penalty.
+	var losses:=maxi(0,v.deaths-v.get("prior_losses",v.deaths))
+	var added:=maxi(0,v.towns-v.get("prior_towns",v.towns))
+	v.prior_losses=v.deaths
+	v.prior_towns=v.towns
+	v.fatigue=clampi(v.get("fatigue",0)-1+ceili(75.0*losses/maxi(v.pop,10)),0,26)
+	var cost:=maxi(2,7-_administration(v.techs))
+	var recovery:=2 if v.food>v.pop and v.hunger==0 else 1
+	v.expansion=clampi(v.get("expansion",0)-recovery+added*cost,0,36)
+	var report:=_institutions(s,k,true)
+	if report.title in ["跨海帝国","大陆帝国"] and report.title!=v.get("realm",""):
+		record(s,[k],v.name+"发展为"+report.title+"，辖有%d座聚落"%v.towns)
+		v.realm=report.title
+	v.stability=clampi(v.stability+clampi(report.cohesion-v.stability,-4,3),0,100)
 	v.unrest = maxi(0,v.unrest-1)
 	if v.stability <= 25 and v.towns==1 and v.wars.is_empty() and s.elapsed>=v.independence:
 		v.government = RULE[(RULE.find(v.government)+1)%RULE.size()]
@@ -433,7 +666,7 @@ func _politics(s,k:int,v:Dictionary,members:Array) -> void:
 		record(s,[k],v.name+"改行"+v.government)
 	_research(s,k,v)
 	_contact(s,k,v)
-	_revolt(s,k,v,members)
+	_revolt(s,k,v,report)
 
 func update(s) -> void:
 	if s.people.is_empty(): return

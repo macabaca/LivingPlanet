@@ -55,7 +55,7 @@ func _init():
 	require(s.territory[across]==1,"no cross-channel land claims")
 	for n in 20: s.apply("people",across,0)
 	s.step(12)
-	require(s.villages[1].pop <= 6*s.villages[1].towns+4*s.villages[1].houses,"housing limit")
+	require(s.villages[1].pop <= s.capacity(1).housing,"housing limit")
 	s.apply("bolt",across,3)
 	require(s.villages[1].fallen>0 and s.villages[1].pop==0,"disaster")
 	print("Save and settlement errors ",errors)
