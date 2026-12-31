@@ -37,15 +37,18 @@ func index_map(h:PackedInt32Array,w:int):
 				x+=1
 				continue
 			var a:=_roots.size()
+			var root:=a
 			var prior:=0
 			_roots.append(a)
 			sizes.append(0)
 			while x<row+w and h[x]>0:
 				land[x]=a
-				sizes[_root(a)]+=1
+				sizes[root]+=1
 				if row>0 and land[x-w]!=prior:
 					prior=land[x-w]
-					if prior>0: _union(a,prior)
+					if prior>0:
+						_union(root,prior)
+						root=_root(root)
 				x+=1
 		if land[row]>0 and land[row+w-1]>0: _union(land[row],land[row+w-1])
 	for i in range(1,_roots.size()): _roots[i]=_root(i)
@@ -83,7 +86,9 @@ func _sample(s,ports:Dictionary,i:int,j:int,head:int,d:int):
 		work.foreign[j]=head
 		return
 	if d<7 or s.elevation[j]>3 or sizes[land[j]]<8: return
-	var key:=floori(float(j)/s.SIZE/12.)*128+int(j%s.SIZE)/12
+	# A 12x12 coast sector uses the actual map stride. A fixed 128
+	# collided with the following latitude on widths above 1536.
+	var key:int=(j/s.SIZE/12)*((s.SIZE+11)/12)+(j%s.SIZE)/12
 	if work.coast.has(key) or not s._arable(j) or s.objects[j]>1: return
 	var room:=0
 	for q in s._neighbors(j):

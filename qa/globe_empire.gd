@@ -17,6 +17,7 @@ func action(code):
 	root.push_input(key,true)
 func go():
 	app=load("res://main.tscn").instantiate()
+	app.params.width=256
 	app.save_path="user://empire-map-%d.sav"%Time.get_ticks_usec()
 	app.params.people=16
 	root.add_child(app)

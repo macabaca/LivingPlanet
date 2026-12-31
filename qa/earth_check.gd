@@ -19,10 +19,11 @@ func wait_for_build():
 	quit(2)
 func exercise():
 	app=load("res://main.tscn").instantiate()
+	app.params.width=256
 	app.save_path="user://QA-%d.sav"%Time.get_ticks_msec()
 	root.add_child(app)
 	await wait_for_build()
-	for w in [256,128,512,1024]:
+	for w in [256,128,512,1024,2048]:
 		if not app.previewing: app.command("creator")
 		var now=Time.get_ticks_msec()
 		app.creator.values.seed=42
@@ -32,7 +33,7 @@ func exercise():
 		var sim=app.sim
 		print("WIDTH ",w," generate+mesh+upload(ms) ",Time.get_ticks_msec()-now," population ",sim.people.size())
 		check(sim.SIZE==w and sim.ROWS==w/2 and sim.villages.is_empty() and sim.people.all(func(p): return p.clan<0),"no state at creation")
-		check(app.land.blocks.any(func(b):return b.mesh.get_surface_count()>0),"terrain uploaded")
+		check((app.land.builder.tiled and app.land.sea.mesh!=null and app.land.climate_tex!=null) or app.land.blocks.any(func(b):return b.mesh.get_surface_count()>0),"terrain uploaded")
 		await snap("world_%d"%w)
 		app.creator.start_button.pressed.emit()
 		await wait_for_build()
@@ -50,6 +51,8 @@ func exercise():
 		await create_timer(.91).timeout
 		check(app.cam.delta_coord(app.cam.focus,app.G.at(sim.villages[0].center)).length()<.2,"camera")
 		await snap("capital_%d"%w)
+		if w>=1024:
+			check(not app.land.resident.is_empty(),"local tile load")
 		app.command("save")
 		var old=sim.dump()
 		app.tool="lower"

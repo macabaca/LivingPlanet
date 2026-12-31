@@ -8,6 +8,8 @@ var bits:int
 var radius:float
 var climate:PackedByteArray
 var grid=PackedVector3Array()
+var tiled:=false
+var centers:=PackedVector3Array()
 var batches=[]
 var cells:Image
 var palette=[Color("6cacc5"),Color("f5d492"),Color("a0c959"),Color("68af4e"),Color("379354"),Color("e8ae65"),Color("cfc461"),Color("508c70"),Color("92ab93"),Color("e3f1f3"),Color("ac9c8a"),Color("76ae68")]
@@ -24,27 +26,35 @@ var hues = [Color("eac786"),Color("f8d894"),Color("acca63"),Color("90c754"),Colo
 func prepare(sim):
 	N=sim.SIZE
 	H=sim.ROWS
-	C=16 if N<=256 else 32
+	tiled=N>=1024
+	C=16 if N<=256 or tiled else 32
 	stride=N/C
 	bits=roundi(log(N)/log(2.))
 	radius=N/TAU
 	climate=sim.geo.get("biomes",PackedByteArray()).duplicate()
 	var heights:PackedInt32Array=sim.elevation
-	cells=Image.create(N,H,false,Image.FORMAT_RF)
+	var depth=PackedFloat32Array()
+	depth.resize(heights.size())
+	var original:PackedInt32Array=sim.geo.get("elevation",heights)
 	for i in heights.size():
-		cells.set_pixel(i%N,i>>bits,Color((heights[i]+3.)*.1,0.,0.))
-		if not climate.is_empty() and heights[i]!=sim.geo.elevation[i]: climate[i]=sim._biome(i)
+		depth[i]=(heights[i]+3.)*.1
+		if not climate.is_empty() and heights[i]!=original[i]: climate[i]=sim._biome(i)
+	cells=Image.create_from_data(N,H,false,Image.FORMAT_RF,depth.to_byte_array())
 	var vectors=PackedVector3Array()
 	for x in N+1:
 		var lon=(x-N*.5)/radius
 		vectors.append(Vector3(sin(lon),0,cos(lon)))
+	grid.resize((N+1)*(H+1))
 	for z in H+1:
 		var angle=(H*.5-z)/radius
 		var offset=Vector3.UP*sin(angle)
 		var multiplier=cos(angle)
-		for x in N+1: grid.append(vectors[x]*multiplier+offset)
+		for x in N+1: grid[z*(N+1)+x]=vectors[x]*multiplier+offset
 	for idx in stride*(H/C):
-		batches.append(chunk(idx,heights))
+		if tiled:
+			centers.append(grid[(int(idx/stride)*C+(C>>1))*(N+1)+(idx%stride)*C+(C>>1)])
+		else:
+			batches.append(chunk(idx,heights))
 	return self
 
 func quad(a:Vector3,b:Vector3,c:Vector3,d:Vector3,normal:Vector3,tint:Color,fade:float=1.):

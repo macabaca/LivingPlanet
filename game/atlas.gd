@@ -82,8 +82,8 @@ func _draw():
 		if game.routes:
 			_links(sim,cam)
 			_sea_traffic(sim,cam)
-		if game.borders: _labels(sim,cam)
 		_free_people(sim,cam)
+		if game.borders: _labels(sim,cam)
 	if game.follow_id<game.SHIP_ID and game.routes:
 		var boat=sim.navy.find_ship(game.SHIP_ID-game.follow_id)
 		if not boat.is_empty():_course(boat,cam)
@@ -144,6 +144,10 @@ func _draw():
 		if age<.53: draw_arc(center,rad*(.55+age),0.,TAU,48,Color(CREAM,1.-age/.53),2.,true)
 
 func _labels(sim,cam):
+	var limit:=9 if cam.distance>300. and nations.size()>50 else 22
+	var sites:=PackedVector2Array()
+	var colors:=PackedColorArray()
+	var points:={}
 	for k in nations:
 		if k>=sim.villages.size(): continue
 		var v:Dictionary=sim.villages[k]
@@ -153,9 +157,13 @@ func _labels(sim,cam):
 		var origin:Vector2=cam.unproject_position(base)
 		if not Rect2(4,4,size.x-8,size.y-8).has_point(origin): continue
 		var tint:Color=v.color
-		if used.size()>=22:
-			draw_circle(origin,4.,INK,true,-1,true)
-			draw_circle(origin,2.7,tint,true,-1,true)
+		if used.size()>=limit:
+			var bin:=Vector2i(origin/9.)
+			if points.has(bin) or used.any(func(box):return box.has_point(origin)): continue
+			points[bin]=true
+			sites.append(origin-Vector2(1.9,0.))
+			sites.append(origin+Vector2(1.9,0.))
+			colors.append(tint)
 			markers.append([Rect2(origin-Vector2(5,5),Vector2(10,10)),k])
 			continue
 		var value="%s  %s"%[v.name,str(v.pop)]
@@ -182,12 +190,15 @@ func _labels(sim,cam):
 		draw_circle(origin,4.,tint,true,-1,true)
 		markers.append([Rect2(origin-Vector2(7,7),Vector2(14,14)),k])
 		for hub in v.hubs:
-			if hub==v.center: continue
+			if cam.distance>230. or hub==v.center: continue
 			var p=ground(hub)
 			if not _front(p): continue
 			var screen:Vector2=cam.unproject_position(p)
 			draw_circle(screen,3.6,INK,true,-1,true)
 			draw_circle(screen,2.5,tint,true,-1,true)
+	if not sites.is_empty():
+		draw_multiline(sites,INK,6.)
+		draw_multiline_colors(sites,colors,4.)
 
 func _overlap(box:Rect2)->bool:
 	if box.position.y<92 or box.end.y>size.y-127 or box.position.x<10 or box.end.x>size.x-10: return true
@@ -200,17 +211,27 @@ func _free_people(sim,cam):
 	# Dots show individual travellers. No inferred borders or labels until settlement.
 	if game.hud.free_people==0:return
 	var seen={}
+	var dots:=PackedVector2Array()
+	var dense:bool=game.hud.free_people>250 and cam.distance>100.
+	var visible_area:=Rect2(Vector2.ZERO,size)
 	for group in sim._nomads:
 		for p in group.values():
-			var point:Vector3=game.actor_pos(p)
+			var point:Vector3=G.normal(p.x,p.z)*(G.R+1.7) if dense else game.actor_pos(p)
 			if not _front(point): continue
 			var a:Vector2=cam.unproject_position(point)
-			if not Rect2(Vector2.ZERO,size).has_point(a): continue
-			var cluster=Vector2i(a*.15)
+			if not visible_area.has_point(a): continue
+			var cluster=Vector2i(a*(.079 if dense else .15))
 			if seen.has(cluster):continue
 			seen[cluster]=true
+			if dense:
+				dots.append(a-Vector2(1.8,0.))
+				dots.append(a+Vector2(1.8,0.))
+				continue
 			draw_circle(a,3.7,Color("0a3847e0"),true,-1,true)
 			draw_circle(a,2.35,Color("ffe697"),true,-1,true)
+	if not dots.is_empty():
+		draw_multiline(dots,Color("0a3847e0"),6.)
+		draw_multiline(dots,Color("ffe697"),3.5)
 
 func _course(ship:Dictionary,cam):
 	var path:PackedInt32Array=ship.path

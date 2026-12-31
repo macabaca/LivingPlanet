@@ -9,6 +9,7 @@ var navy = preload("res://maritime.gd").new()
 var members := []
 var population_limit := 1600
 const MAX_NATIONS := 2048
+const Sizes = preload("res://world_sizes.gd")
 var _nomads := []
 var _roam := {}
 var _woodlots := {}
@@ -70,13 +71,13 @@ var _queue := PackedInt32Array()
 func _size_world(options: Dictionary) -> void:
 	settings = options.duplicate(true)
 	SIZE = int(settings.get("width",256))
-	if SIZE not in [128,256,512,1024]: SIZE = 256
+	if SIZE not in Sizes.LOADABLE: SIZE = 1024
 	settings.width = SIZE
 	_population = preload("res://demography.gd").new()
 	_regrowth.clear()
 	_plot_bins.clear()
 	navy = preload("res://maritime.gd").new()
-	population_limit = {128:640,256:1600,512:4800,1024:12000}[SIZE]
+	population_limit = Sizes.BUDGET[SIZE]
 	members.clear()
 	_hub_bins.clear()
 	_regions.clear()
@@ -209,6 +210,7 @@ func _log_event(message: String) -> void:
 
 func _set_object(i: int, kind: int, owner: int = -1) -> void:
 	if objects[i] == kind and owners[i] == owner: return
+	var rock_changed:bool=objects[i]==2 or kind==2
 	if objects[i] == 3: _fields.erase(i)
 	if objects[i] == 1: _woodlots[_bin(i)].erase(i)
 	if kind==1: _register_tree(i)
@@ -216,6 +218,9 @@ func _set_object(i: int, kind: int, owner: int = -1) -> void:
 	if owner >= 0: _account(owner, i, kind, 1)
 	objects[i] = kind
 	owners[i] = owner
+	# Removing bare rock restores usable ground even when borders stay put.
+	if rock_changed and territory[i]>=0:
+		_population.transfer(self,i,territory[i],territory[i])
 	if kind == 3: _fields[i] = 100
 	dirty_cells.append(i)
 	object_rev += 1
@@ -258,10 +263,10 @@ func new_world(world_seed: int, _sandbox: bool = true, empty: bool = false, opti
 	geo = preload("res://geography.gd").new().generate(world_seed,settings)
 	elevation = geo.elevation.duplicate()
 	_seed_vegetation()
-	var total := clampi(int(settings.get("people",0)),0,mini(4096,population_limit))
+	var total := clampi(int(settings.get("people",0)),0,Sizes.MAX_START[SIZE])
 	if total == 0:
-		var base: int = {128:32,256:80,512:256,1024:768}[SIZE]
-		total = clampi(roundi(base * sqrt(geo.get("land_ratio",0.38)/0.38)),24,1024)
+		var base: int = Sizes.BASE[SIZE]
+		total = clampi(roundi(base * sqrt(geo.get("land_ratio",0.38)/0.38)),24,Sizes.MAX_START[SIZE])
 	if not empty: _disperse(total)
 	if settings.wildlife:
 		for kind in [0, 1]:
@@ -474,6 +479,7 @@ func _encounters() -> void:
 				stores += int(other.provisions)
 			if reachable.size()>=10: break
 		if reachable.size()<4 or stores<reachable.size(): continue
+		if not settleable(at,true) or not civil.can_found(self,at,reachable.size()): continue
 		var k := villages.size()
 		_found(k,at,reachable)
 		_set_object(at,7,k)
@@ -552,6 +558,9 @@ func _rebuild_claims() -> void:
 
 func capacity(k:int) -> Dictionary:
 	return _population.capacity(self,k)
+
+func can_expand(k:int) -> bool:
+	return k>=0 and k<villages.size() and _population.can_expand(villages[k],k)
 
 func hub_type(v:Dictionary) -> String:
 	return "风车" if v.farms>=1 and (v.houses>=2 or (v.houses>=1 and "木工" in v.techs and "农耕" in v.techs)) else "营地"
@@ -871,17 +880,42 @@ func _nearest(k:int,at:int) -> int:
 			origin=h
 	return close if close>=0 else origin
 
-func _site(i: int, kind: int) -> bool:
-	if not _arable(i) or objects[i] != 0 or _reserved.has(i) or navy.ports.has(i): return false
+func settleable(at:int, first:bool=false) -> bool:
+	# A new centre needs connected, productive, unclaimed hinterland.
+	# Never count the far shore of a channel or land behind a cliff.
+	if at<0 or at>=CELLS or territory[at]>=0 or objects[at]>=2: return false
+	var frontier:=[at]
+	var seen:={at:true}
+	var head:=0
+	var need:=5 if first else 12
+	var yield_needed:=0 if first else 600 # Founders are checked by civil.can_found.
+	while head<frontier.size():
+		var cell:int=frontier[head]
+		head+=1
+		if territory[cell]>=0 or objects[cell]>=2 or navy.ports.has(cell): continue
+		var productive:int=_population.points(self,cell)
+		if productive<=0: continue
+		yield_needed-=productive
+		need-=1
+		if need<=0 and yield_needed<=0: return true
+		for neighbor in _neighbors(cell):
+			if seen.has(neighbor) or _distance_sq(at,neighbor)>16 or not _edge(cell,neighbor): continue
+			seen[neighbor]=true
+			frontier.append(neighbor)
+	return false
+
+func _site(i: int, kind: int, worker:int=-1) -> bool:
+	if i<0 or i>=CELLS or not _arable(i) or objects[i]!=0 or navy.ports.has(i): return false
+	if _reserved.has(i) and _reserved[i]!=worker: return false
 	if kind in [3,7] and _biome(i) in [5,8]: return false
+	if kind==3: return true
 	for sector in _around(i):
 		if not _hub_bins.has(sector): continue
 		for hub in _hub_bins[sector]:
 			if _distance_sq(hub,i)<(90 if kind==7 else 5): return false
-	if kind != 3:
-		for j in _neighbors(i):
-			if objects[j] >= 4: return false
-	return true
+	for j in _neighbors(i):
+		if objects[j] >= 4: return false
+	return kind!=7 or settleable(i)
 
 func _site_quality(i:int,kind:int,at:int) -> float:
 	var rating:float = -0.02*_distance_sq(i,at)
@@ -914,7 +948,7 @@ func _build_work(p: Dictionary, v: Dictionary) -> bool:
 	var options:=0
 	for attempt in (16 if kind==7 else 10):
 		var i:=_offset(hub,_rng.randi_range(-r,r),_rng.randi_range(-r,r))
-		if i<0 or (territory[i]>=0 and territory[i]!=p.clan): continue
+		if i<0 or (kind!=7 and territory[i]!=p.clan): continue
 		if _distance_sq(at,i)>484 or not _site(i,kind): continue
 		var rating:=_site_quality(i,kind,at)
 		if rating>best:
@@ -1003,7 +1037,8 @@ func _finish(p: Dictionary) -> void:
 	var v: Dictionary = villages[p.clan]
 	match p.job:
 		"house", "pioneer":
-			if objects[i] == 0 and not navy.ports.has(i) and _arable(i) and v.wood >= BUILD_COST[p.build]:
+			if (v.wood>=BUILD_COST[p.build] and (p.build==7 or territory[i]==p.clan)
+					and _population.can_complete(v,p.clan,p.build) and _site(i,p.build,p.id)):
 				v.wood -= BUILD_COST[p.build]
 				_set_object(i, p.build, p.clan)
 				if p.build == 7: civil.record(self,[p.clan],"%s建成第%d座聚落（%s）" % [v.name, v.towns, hub_type(v)])
@@ -1178,13 +1213,14 @@ func apply(tool: String, cell: int, radius: int) -> String:
 					if new_h == elevation[i]: continue
 					elevation[i] = new_h
 					dirty_cells.append(i)
+					if territory[i]>=0: _pending[territory[i]]=true
 					for sector in _around(i):
 						for hub in _hub_bins.get(sector,{}):
 							if _distance_sq(i,hub)<=81:
 								_reach.erase(hub)
 								_pending[owners[hub]]=true
 					_borders_dirty=true
-					if not _dry(i): _set_object(i, 0)
+					if not _dry(i) or (objects[i]>=3 and not _arable(i)): _set_object(i, 0)
 					hits += 1
 				"trees":
 					if objects[i] == 0 and _arable(i) and not navy.ports.has(i):

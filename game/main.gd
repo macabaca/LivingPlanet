@@ -53,7 +53,7 @@ var routes=true
 var terrain_edits=PackedInt32Array()
 var water_job:Thread
 var water_stamp=-1
-var params={"width":256,"people":0,"seed":42,"land":.38,"scale":1.,"heights":1.,"heat":0.,"rain":1.,"rivers":1.,"trees":1.,"wildlife":true,"mode":"new"}
+var params={"width":1024,"people":0,"seed":42,"land":.38,"scale":1.,"heights":1.,"heat":0.,"rain":1.,"rivers":1.,"trees":1.,"wildlife":true,"mode":"new"}
 var runoff_timer=0.
 const Geo=preload("res://geography.gd")
 
@@ -193,6 +193,7 @@ func preview_tick(dt:float):
 			publish_world(planet)
 		else: begin_generation()
 	cam.tick(dt,Vector2.ZERO)
+	land.detail(cam.focus,cam.distance)
 	land.advance(dt)
 	if not generated.is_empty():
 		models.set_view(cam.focus,cam.distance)
@@ -348,6 +349,7 @@ func sync_view(dt:float):
 	if realm_id>=0 and (realm_id>=sim.villages.size() or sim.villages[realm_id].pop==0 or sim.villages[realm_id].towns==0):
 		realm_id=-1
 	land.borders(sim,borders and not previewing,cam.distance,realm_id)
+	land.detail(cam.focus,cam.distance)
 	if stamp_models!=sim.object_rev:
 		models.rebuild(sim)
 		stamp_models=sim.object_rev
@@ -797,7 +799,7 @@ func load_game():
 	var f=FileAccess.open(save_path,FileAccess.READ)
 	var data=f.get_var(false) if f else null
 	var width=int(data.get("world",{}).get("settings",{}).get("width",256)) if data is Dictionary else 0
-	if typeof(data)!=TYPE_DICTIONARY or data.get("format") not in [2,3,4,5] or width not in [128,256,512,1024] or data.get("world",{}).get("elevation",[]).size()!=width*(width>>1):
+	if typeof(data)!=TYPE_DICTIONARY or data.get("format") not in [2,3,4,5] or width not in preload("res://world_sizes.gd").LOADABLE or data.get("world",{}).get("elevation",[]).size()!=width*(width>>1):
 		if previewing: creator.status.text="没有可用的存档"
 		else: hud.toast("没有可用的存档")
 		return

@@ -14,6 +14,13 @@ var chart=false
 var province_enabled=false
 var country_tex:ImageTexture
 var territory_image:Image
+var climate_tex:ImageTexture
+var resident:={}
+var pending_tiles:Array[int]=[]
+var tile_center:=Vector3.ZERO
+var tile_radius:=-1.
+var planet_view:=false
+var survey_texture:ImageTexture
 
 var blocks=[]
 var last=PackedInt32Array()
@@ -44,8 +51,11 @@ func view_metric(which:int,sim):
 				if sim.geo.rivers[i]>=0: c=Color("1a95df")
 			tex.set_pixel(i%N,i>>index_bits,c)
 		survey.shader=preload("res://survey.gdshader")
-		survey.set_shader_parameter("data_map",ImageTexture.create_from_image(tex))
+		survey_texture=ImageTexture.create_from_image(tex)
+		survey.set_shader_parameter("data_map",survey_texture)
+		mat.set_shader_parameter("metric",survey_texture)
 	chart=which!=0
+	mat.set_shader_parameter("chart",chart)
 	change_material()
 	watercourses.visible=which==0 or which==4
 
@@ -86,6 +96,23 @@ func configure(pack):
 	territory_image=Image.create(N,H,false,Image.FORMAT_RGBA8)
 	country_tex=ImageTexture.create_from_image(territory_image)
 	region.set_shader_parameter("states",country_tex)
+	mat.set_shader_parameter("states",country_tex)
+	mat.set_shader_parameter("tiled",pack.tiled)
+	mat.set_shader_parameter("chart",false)
+	mat.set_shader_parameter("political",false)
+	mat.set_shader_parameter("solo",false)
+	province_enabled=false
+	resident.clear()
+	pending_tiles.clear()
+	tile_center=Vector3.ZERO
+	tile_radius=-1.
+	planet_view=false
+	climate_tex=null
+	if pack.tiled:
+		var data:PackedByteArray=pack.climate
+		if data.is_empty(): data.resize(N*H)
+		climate_tex=ImageTexture.create_from_image(Image.create_from_data(N,H,false,Image.FORMAT_R8,data))
+		mat.set_shader_parameter("habitat",climate_tex)
 	chart=false
 	while blocks.size()>pack.batches.size():
 		blocks.pop_back().queue_free()
@@ -108,6 +135,48 @@ func configure(pack):
 	image_tex=ImageTexture.create_from_image(cells)
 	mat.set_shader_parameter("relief",image_tex)
 
+# The globe shader always covers every cell. Only nearby cliffs and
+# plateaus need explicit geometry. Use chord distance to cross seams and
+# approach either pole without discontinuities in the set of resident tiles.
+func detail(focus:Vector2,distance:float):
+	if not builder or not builder.tiled or last.is_empty():return
+	if distance>145.:
+		if planet_view:return
+		planet_view=true
+		tile_radius=-1.
+		pending_tiles.clear()
+		for node in resident.values():node.queue_free()
+		resident.clear()
+		return
+	planet_view=false
+	var normal:Vector3=G.normal(focus.x,focus.y)
+	var radius:=13.+distance*.87
+	if tile_radius<0. or tile_center.distance_squared_to(normal)*G.R*G.R>16. or absf(radius-tile_radius)>5.:
+		tile_center=normal
+		tile_radius=radius
+		var include:=cos((radius+13.)/G.R)
+		var exclude:=cos((radius+27.)/G.R)
+		var sorted:Array[Vector2]=[]
+		var centers:PackedVector3Array=builder.centers
+		for idx in centers.size():
+			var dot:=centers[idx].dot(normal)
+			if dot>=include and not resident.has(idx):sorted.append(Vector2(dot,idx))
+			elif dot<exclude and resident.has(idx):
+				resident[idx].queue_free()
+				resident.erase(idx)
+		sorted.sort()
+		pending_tiles.clear()
+		for entry in sorted:pending_tiles.append(int(entry.y))
+	var stop:=Time.get_ticks_usec()+3200
+	while not pending_tiles.is_empty():
+		var idx:int=pending_tiles.pop_back()
+		var node=MeshInstance3D.new()
+		add_child(node)
+		resident[idx]=node
+		node.material_override=survey if chart else (region if province_enabled else ground_mat)
+		put(idx,builder.chunk(idx,last))
+		if Time.get_ticks_usec()>=stop:break
+
 func advance(delta):
 	clock+=delta
 	mat.set_shader_parameter("clock",fmod(clock,10000.))
@@ -124,7 +193,8 @@ func put(idx:int,arrays:Array):
 	var mesh=ArrayMesh.new()
 	if not arrays[Mesh.ARRAY_VERTEX].is_empty():
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
-	blocks[idx].mesh=mesh
+	if builder.tiled:resident[idx].mesh=mesh
+	else:blocks[idx].mesh=mesh
 
 func build(sim,edits:PackedInt32Array=PackedInt32Array()):
 	var heights:PackedInt32Array=sim.elevation
@@ -152,9 +222,14 @@ func build(sim,edits:PackedInt32Array=PackedInt32Array()):
 		if z%c==0 and z!=0: dirty[chunk-stride]=true
 		if z%c==c-1 and z!=H-1: dirty[chunk+stride]=true
 	image_tex.update(cells)
-	for idx in dirty: put(idx,builder.chunk(idx,heights))
+	if builder.tiled and not builder.climate.is_empty():
+		climate_tex.update(Image.create_from_data(N,H,false,Image.FORMAT_R8,builder.climate))
+	for idx in dirty:
+		if not builder.tiled or resident.has(idx):put(idx,builder.chunk(idx,heights))
 
 func change_material():
+	for block in resident.values():
+		block.material_override=survey if chart else (region if province_enabled else ground_mat)
 	for block in blocks:
 		block.material_override=survey if chart else (region if province_enabled else ground_mat)
 
@@ -167,12 +242,14 @@ func _political_pixel(sim,i:int,k:int):
 func borders(sim,enabled:bool,distance:float,k:int=-1):
 	if province_enabled!=enabled:
 		province_enabled=enabled
+		mat.set_shader_parameter("political",enabled)
 		change_material()
 	if not enabled or chart or not country_tex: return
 	region.set_shader_parameter("weight",smoothstep(16.,88.,distance))
 	var changed:bool=focused_state!=k
 	if province_stamp==sim.border_rev and not changed:return
 	region.set_shader_parameter("solo",k>=0)
+	mat.set_shader_parameter("solo",k>=0)
 	if province_stamp<0 or (not sim.changed_borders.is_empty() and sim.changed_borders[0]==-1):
 		territory_image.fill(Color.TRANSPARENT)
 		for i in sim._claimed:_political_pixel(sim,i,k)

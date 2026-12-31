@@ -6,6 +6,13 @@ var areas := {}
 var soil := {}
 var weighted := {}
 
+const BIOME_YIELD := [0,70,85,83,72,30,64,54,32,0,0,60]
+const GRACE_SECONDS := 30
+
+func points(s,i:int) -> int:
+	if s.objects[i]==2 or not s._arable(i): return 0
+	return BIOME_YIELD[s._biome(i)]
+
 func transfer(s, i:int, old:int, current:int) -> void:
 	if old>=0:
 		areas[old] -= 1
@@ -13,26 +20,34 @@ func transfer(s, i:int, old:int, current:int) -> void:
 	if current<0:
 		weighted.erase(i)
 		return
-	var points := 0
-	if s._arable(i):
-		var biome:int = s._biome(i)
-		points = [0,70,85,83,72,30,64,54,32,0,0,60][biome]
-		if s.objects[i]==2: points = 0
-	weighted[i]=points
+	var productive := points(s,i)
+	weighted[i]=productive
 	areas[current]=areas.get(current,0)+1
-	soil[current]=soil.get(current,0)+points
+	soil[current]=soil.get(current,0)+productive
 
 func prepare(v:Dictionary) -> void:
 	# merge leaves counters from newer saves intact.
 	v.merge({"deliveries":0,"harvest":0.0,"farm_rate":0,"projects":{},"next_bids":{},
-		"growth":0,"next_parent":0,"forester":0,"pending_units":{},"storage":48})
+		"growth":0,"next_parent":0,"forester":0,"pending_units":{},"storage":48,
+		"stress":0,"losses":0,"pressure_debt":0.0})
 
 func housing(v:Dictionary) -> int:
 	return v.towns*6+v.houses*(5 if "木工" in v.techs else 4)
 
+func _building_slots(k:int,land:int) -> int:
+	# Reserve open ground for paths, firewood, grazing and fallow land.
+	return mini(floori(areas.get(k,0)*0.55),floori(land*0.75))
+
+func _town_slots(v:Dictionary,land:int) -> int:
+	# At least six citizens per centre. Permit a crowded home island to
+	# settle one new district if an independent site can support it.
+	if v.pop<=0: return 0
+	return maxi(1,mini(floori(v.pop/6.0),1+floori(land/6.0)))
+
 func capacity(s,k:int) -> Dictionary:
 	if k<0 or k>=s.villages.size():
-		return {"housing":0,"land":0,"food":0,"limit":0,"area":0,"reason":"无定居点"}
+		return {"housing":0,"land":0,"food":0,"limit":0,"area":0,"reason":"无定居点",
+			"build_limit":0,"town_limit":0,"overload":0,"stress":0,"losses":0}
 	var v:Dictionary=s.villages[k]
 	var beds := housing(v)
 	var land := floori(soil.get(k,0)*0.01)
@@ -48,8 +63,64 @@ func capacity(s,k:int) -> Dictionary:
 	var why:="住房" if limit==beds else ("土地" if limit==land else "粮食")
 	if v.hunger>0: why="饥荒"
 	elif v.towns==0: why="无定居点"
-	elif s.people.size()>=s.population_limit: why="世界人口"
-	return {"housing":beds,"land":land,"food":supply,"limit":limit,"area":areas.get(k,0),"reason":why}
+	elif v.pop<limit and s.people.size()>=s.population_limit: why="世界人口"
+	return {"housing":beds,"land":land,"food":supply,"limit":limit,"area":areas.get(k,0),"reason":why,
+		"build_limit":_building_slots(k,land),"town_limit":_town_slots(v,land),
+		"overload":maxi(0,v.pop-limit),"stress":v.stress,"losses":v.losses}
+
+func _attrition(s,k:int,v:Dictionary,count:int) -> void:
+	# Only real people leave the census. Prefer civilians on land and let
+	# the regular removal path release projects, reservations and leaders.
+	var selected:=[]
+	var fallback:=[]
+	for id in s.members[k]:
+		var p:Dictionary=s.members[k][id]
+		if id==v.leader_id or p.build>0 or p.get("aboard",0)>0:
+			fallback.append(id)
+		else:
+			selected.append(id)
+			if selected.size()>=count: break
+	while selected.size()<count and not fallback.is_empty(): selected.append(fallback.pop_back())
+	for id in selected:
+		# New citizens always append with increasing IDs. Binary search
+		# avoids scanning a whole planet for each local casualty.
+		var lo:=0
+		var hi:int=s.people.size()
+		while lo<hi:
+			var mid:=(lo+hi)>>1
+			if s.people[mid].id<id: lo=mid+1
+			else: hi=mid
+		if lo>=s.people.size() or s.people[lo].id!=id:
+			lo=s.people.find(s.members[k][id])
+		if lo<0: continue
+		v.losses+=1
+		s._remove_person(lo)
+
+func _pressure(s,k:int,v:Dictionary,starving:bool) -> void:
+	var cap:=capacity(s,k)
+	if cap.overload==0:
+		v.stress=0
+		v.pressure_debt=0.0
+		return
+	v.stress+=1
+	# Losing an outpost or a season's harvest is reversible. Only after
+	# two full seasons does chronic crowding start costing lives. Existing
+	# acute starvation may act sooner, but never charges a second death.
+	var count:=0
+	if v.stress>GRACE_SECONDS:
+		v.pressure_debt+=clampf(cap.overload/40.0,0.16,12.0)
+		if v.stress==GRACE_SECONDS+1: v.pressure_debt=maxf(1.0,v.pressure_debt)
+		count=mini(cap.overload,floori(v.pressure_debt))
+		v.pressure_debt-=count
+	if starving: count=maxi(count,1)
+	if count==0: return
+	if starving: s._log_event(v.name+"有人死于饥饿")
+	elif v.stress==GRACE_SECONDS+1:
+		s.civil.record(s,[k],"%s持续超载，%s不足导致人口回落" % [v.name,cap.reason])
+	_attrition(s,k,v,count)
+	if count>=cap.overload:
+		v.stress=0
+		v.pressure_debt=0.0
 
 func consume(s,k:int,v:Dictionary) -> void:
 	v.harvest = lerpf(float(v.harvest),float(v.deliveries),0.045)
@@ -60,16 +131,11 @@ func consume(s,k:int,v:Dictionary) -> void:
 	if needed>v.food:
 		v.hunger+=1
 		if v.hunger==3: s._log_event(v.name+"缺粮，等待收成")
-		if v.hunger>=13:
-			if not s.members[k].is_empty():
-				var victim:Dictionary=s.members[k].values().front()
-				var n:int=s.people.find(victim)
-				if n>=0: s._remove_person(n)
-				s._log_event(v.name+"有人死于饥饿")
-			v.hunger=0
 	elif v.food>0: v.hunger=0
 	v.storage=48+v.towns*16+v.barns*60
 	v.food=clampi(v.food-needed,0,v.storage)
+	_pressure(s,k,v,v.hunger>=13)
+	if v.hunger>=13: v.hunger=0
 
 func births(s,k:int,v:Dictionary) -> void:
 	# The communal camp takes newcomers, but births wait for family housing.
@@ -108,20 +174,40 @@ func births(s,k:int,v:Dictionary) -> void:
 		first.erase(island)
 		budget-=1
 
-func request(s,v:Dictionary,k:int,at:int) -> int:
+func can_expand(v:Dictionary,k:int) -> bool:
+	if v.pop<=0: return false
+	if v.towns==0: return true # Rebuild the last lost centre.
+	var land:=floori(soil.get(k,0)*0.01)
+	return v.towns<_town_slots(v,land) and v.food>=4 and v.hunger==0
+
+func can_complete(v:Dictionary,k:int,kind:int) -> bool:
+	# A pioneer opens new ground. All other work draws on the current
+	# district's budget; recheck it on arrival after border/terrain edits.
+	if kind==7: return can_expand(v,k)
+	var land:=floori(soil.get(k,0)*0.01)
+	if v.towns==0 or v.assets.size()>=_building_slots(k,land): return false
+	if kind==4: return housing(v)<land
+	if kind in [5,6]: return v.stress==0 and v.pop<=land
+	return kind==3
+
+func request(_s,v:Dictionary,k:int,_at:int) -> int:
 	# Keep room for the next cohort. Open a frontier when existing
 	# ground is crowded; nearby towns can work on different projects.
 	var waiting:Dictionary=v.pending_units
 	var fields:int=v.farms+waiting.get(3,0)
 	var beds:int=housing(v)+waiting.get(4,0)*4
-	var demand:int=v.pop+maxi(3,ceili(v.pop*0.12))
-	var towns:int=v.towns+waiting.get(7,0)
-	if towns==0: return 7
-	if fields==0 or fields*5<demand: return 3
-	if beds<demand: return 4
-	if v.pop>=10 and v.barns+waiting.get(5,0)<towns: return 5
-	if waiting.get(7,0)==0 and (v.pop>=18*towns or (v.pop>=8 and soil.get(k,0)<demand*119)):
+	var pioneer:bool=waiting.get(7,0)==0 and can_expand(v,k)
+	if v.towns==0: return 7 if pioneer else 0
+	var land:=floori(soil.get(k,0)*0.01)
+	var demand:int=mini(land,v.pop+maxi(3,ceili(v.pop*0.12)))
+	var room:bool=v.assets.size()+v.projects.size()<_building_slots(k,land)
+	if room:
+		if fields==0 or fields*5<demand: return 3
+		if beds<demand: return 4
+		if v.food<v.pop and fields*3<demand: return 3
+	if pioneer and (v.pop>=18*v.towns or land<demand*1.19 or not room):
 		return 7
-	if v.pop>=18 and v.towers+waiting.get(6,0)<towns: return 6
-	if v.food<v.pop and fields*3<demand: return 3
+	if not room or v.stress>0 or v.pop>land: return 0
+	if v.pop>=10 and v.barns+waiting.get(5,0)<v.towns: return 5
+	if v.pop>=18 and v.towers+waiting.get(6,0)<v.towns: return 6
 	return 0
