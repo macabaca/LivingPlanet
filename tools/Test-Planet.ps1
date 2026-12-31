@@ -29,7 +29,7 @@ function Invoke-PlanetTest {
     }
 }
 Invoke-PlanetTest 'import'
-foreach ($name in @('settlement_rules','city_growth','demography_limits','demography_islands','overload_limits','frontier','sea_lanes','governance_tests','demography_growth','scale_v3_save','atlas_runs','archive_layers','parallel_sim_contract','parallel_routes','economy_contract')) {
+foreach ($name in @('settlement_rules','city_growth','city_layout','demography_limits','demography_islands','overload_limits','frontier','sea_lanes','governance_tests','demography_growth','scale_v3_save','atlas_runs','archive_layers','parallel_sim_contract','parallel_routes','economy_contract')) {
     Invoke-PlanetTest $name
 }
 if ($Extended) {

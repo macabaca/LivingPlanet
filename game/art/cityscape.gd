@@ -146,6 +146,44 @@ static func landmark(style:int):
 			p.rings(Vector3.ZERO,[[.451,.082],[.45,.226],[.34,.23],[.34,.825],[.438,.88],[.438,.935],[.366,1.116],[.216,1.277],[.059,1.339],[0,1.57]],[CHALK,BASE,IRON,CHALK,GOLD,GREEN,GREEN,GREEN,GOLD],12)
 			for j in 10:
 				p.box(Vector3(cos(j*PI/5)*.38,.525,sin(j*PI/5)*.38),Vector3(.075,.67,.075),MILK)
+		3: # Observatory
+			p.rings(Vector3.ZERO,[[.445,.084],[.382,.31],[.34,1.012],[.404,1.062],[.404,1.187],[.35,1.346],[.209,1.522],[.052,1.58]],[BASE,IVORY,BASE,GOLD,GREEN,GREEN,GREEN],12)
+			p.beam(Vector3(0,1.394,0),Vector3(.427,1.882,.203),.14,SLATE)
+			p.beam(Vector3(.34,1.783,.163),Vector3(.424,1.888,.203),.184,GOLD)
+			for j in 8:
+				var rot:=Basis(Vector3.UP,j*TAU/8.)
+				p.box(rot*Vector3(0,.745,.353),Vector3(.079,.275,.021),IRON,rot)
+		4: # Cathedral with paired bell towers
+			p.box(Vector3(0,.587,0),Vector3(.665,.986,.78),MILK)
+			_hip(p,Vector3.UP*1.09,.46,.457,.424,SLATE)
+			for x in [-.27,.27]:
+				p.box(Vector3(x,.796,.308),Vector3(.238,1.446,.224),CHALK)
+				p.box(Vector3(x,1.274,.43),Vector3(.084,.258,.035),IRON)
+				_spire(p,Vector3(x,1.499,.308),.207,.649,SLATE)
+			p.box(Vector3(0,.331,.399),Vector3(.203,.463,.038),BEAM)
+			p.rings(Vector3(0,.885,.398),[[.148,0],[.148,.035],[.12,.054],[.117,.061]],[GOLD,GOLD,DYE],9,Basis(Vector3.RIGHT,PI/2))
+		5: # Public baths and pools
+			for x in [-.221,.221]:
+				p.rings(Vector3(x,0,-.129),[[.228,.071],[.213,.592],[.253,.66],[.211,.789],[.125,.86],[0,.887]],[MILK,GOLD,Color("469eaa"),GREEN,GREEN],8)
+			p.box(Vector3(0,.14,.255),Vector3(.8,.133,.358),MILK)
+			p.box(Vector3(0,.211,.255),Vector3(.72,.022,.299),Color("2bc2d1"))
+			p.rings(Vector3(0,0,.27),[[.05,.2],[.034,.321],[.088,.367],[0,.423]],[GOLD],8)
+		6: # Collegiate courtyard
+			for x in [-.324,.324]:
+				p.box(Vector3(x,.377,0),Vector3(.225,.574,.719),IVORY)
+				p.box(Vector3(x,.651,0),Vector3(.264,.133,.828),TILE)
+			p.box(Vector3(0,.466,-.197),Vector3(.78,.768,.326),MILK)
+			_hip(p,Vector3(0,.856,-.197),.487,.234,.227,TILE)
+			for x in [-.34,-.116,.116,.34]:
+				p.box(Vector3(x,.454,.331),Vector3(.065,.703,.065),CHALK)
+			p.box(Vector3(0,.815,.326),Vector3(.882,.113,.195),TILE)
+			_flag(p,Vector3(0,1.052,-.204))
+		7: # Tiered amphitheatre
+			p.rings(Vector3.ZERO,[[.426,.097],[.495,.431],[.476,.483],[.319,.47],[.286,.364],[.231,.334],[.16,.205],[0,.208]],[IVORY,TILE,CHALK,TILE,CHALK,TILE,BEAM],12)
+			for j in 12:
+				var r:=Basis(Vector3.UP,j*TAU/12.)
+				p.box(r*Vector3(0,.251,.454),Vector3(.101,.224,.035),IRON,r)
+				if j%3==0:_flag(p,r*Vector3(0,.452,.412))
 	return p
 
 static func rampart(style:int):
@@ -170,4 +208,55 @@ static func rampart(style:int):
 	p.box(Vector3(0,.307,0),Vector3(1.027,.321,.167),CHALK)
 	p.box(Vector3(0,.461,0),Vector3(1.031,.073,.213),BASE)
 	for j in 4:p.box(Vector3(.25*j-.375,.532,0),Vector3(.136,.142,.185),MILK)
+	return p
+
+static func street(main:bool):
+	var p=Stone.new()
+	var width:=.51 if main else .25
+	p.box(Vector3(0,-.019,0),Vector3(1.07,.042,width),Color("c5b79d") if main else Color("d6b68a"))
+	if main:
+		for side in [-1,1]:p.box(Vector3(0,.009,side*width*.48),Vector3(1.02,.037,.049),CHALK)
+		for x in [-.317,0.,.317]:p.box(Vector3(x,.005,0),Vector3(.016,.009,.445),Color("897d72"))
+	return p
+
+static func palace():
+	var p=castle()
+	# A copper roof, gilded central lantern and two banner towers rise
+	# above the older keep, keeping the original gate visible.
+	p.rings(Vector3(0,0,-.18),[[.391,1.934],[.355,2.67],[.42,2.73],[.419,2.809],[.335,3.02],[.133,3.202],[0,3.263]],[MILK,GOLD,SLATE,GREEN,GREEN,GOLD],10)
+	for j in 8:
+		var rot:=Basis(Vector3.UP,TAU*j/8)
+		p.box(Vector3(0,2.471,-.18)+rot*Vector3(0,0,.366),Vector3(.115,.239,.041),IRON,rot)
+	_flag(p,Vector3(0,3.219,-.18))
+	for x in [-.63,.63]:
+		p.rings(Vector3(x,0,-.475),[[.209,1.4],[.209,2.27],[.312,2.3],[.312,2.38]],[IVORY,BASE,GOLD],8)
+		_spire(p,Vector3(x,2.38,-.475),.339,.646,GREEN)
+	return p
+
+static func shop(style:int):
+	var p=Stone.new()
+	var roof:Color=[TILE,SLATE,GREEN,TILE][style]
+	var high:=1.026 if style==2 else .635
+	p.box(Vector3(0,-.031,0),Vector3(.891,.208,.835),CHALK)
+	p.box(Vector3(0,high*.5,-.084),Vector3(.724,high,.551),IVORY if style!=1 else CHALK)
+	p.box(Vector3(0,.117,-.084),Vector3(.758,.098,.575),BEAM)
+	p.box(Vector3(0,.329,.195),Vector3(.176,.496,.047),IRON)
+	for x in [-.247,.247]:
+		p.box(Vector3(x,.349,.192),Vector3(.128,.223,.058),GLASS)
+		p.box(Vector3(x,.222,.232),Vector3(.159,.04,.081),BEAM)
+	_hip(p,Vector3(0,high,-.084),.441,.348,.289,roof)
+	if style in [1,3]:
+		p.box(Vector3(.245,.788,-.155),Vector3(.151,.765,.156),Color("985237"))
+		p.box(Vector3(.245,1.166,-.155),Vector3(.181,.084,.186),BEAM)
+	if style==2:
+		p.box(Vector3(0,.62,-.084),Vector3(.775,.075,.61),BEAM)
+		for x in [-.247,0.,.247]:p.box(Vector3(x,.839,.208),Vector3(.123,.208,.047),DYE)
+		p.box(Vector3(.316,.798,.322),Vector3(.076,.21,.235),GOLD)
+		p.box(Vector3(.34,.798,.312),Vector3(.081,.169,.185),BEAM)
+	else:
+		for n in 5:
+			var x:=(n-2)*.151
+			p.box(Vector3(x,.529,.31),Vector3(.149,.042,.334),MILK if n%2 else (DYE if style==0 else roof),Basis(Vector3.RIGHT,.29))
+			p.box(Vector3(x,.182,.38),Vector3(.145,.233,.138),BEAM)
+			p.box(Vector3(x,.335,.38),Vector3(.113,.066,.121),[GOLD,GREEN,TILE][(style+n)%3])
 	return p

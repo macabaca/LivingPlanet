@@ -892,6 +892,7 @@ func apply_water(data):
 	for i in before.size():
 		if before[i]!=now[i]: sim.water_changed(i)
 	sim.object_rev+=1
+	models._walls.field=-1
 	land.streams(sim)
 
 func save_game():

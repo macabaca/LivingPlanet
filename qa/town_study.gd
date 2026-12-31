@@ -49,6 +49,20 @@ func census():
 			crowded=h
 	claimed=s._claimed.size()
 	print("t=",s.elapsed," pop=",s.people.size()," nations=",capitals," hubs=",seats.size()," houses=",houses," fields=",fields," claimed=",claimed," land_per_person=%.2f"%(float(claimed)/maxi(1,s.people.size()))," closest=%.2f"%sqrt(closest)," densest=",dense," at=",crowded," main=",best," size=",largest," tiers=",cities," wrapped_gap=%.2f"%globe_gap," pressured=",pressures," walled=",walled)
+	if s.get("urban")!=null:
+		var inside:=0
+		var total:=0
+		var towers:=[]
+		for h in seats:
+			var c:Dictionary=s.urban.sites[h]
+			if not c.wall:continue
+			var layout=s.urban.plan(s,h)
+			for i in s.villages[s.owners[h]].plots:
+				if s.urban.lots.get(i,-1)!=h:continue
+				total+=1
+				if layout.plots.has(i):inside+=1
+			if c.tier==4:towers.append(h)
+		print("farms inside=",inside," / ",total," double=",towers)
 	return [best,crowded]
 
 func _init():

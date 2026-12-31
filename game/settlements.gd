@@ -2,22 +2,79 @@ extends RefCounted
 ## A seat keeps its workshops, identity and built fabric on annexation.
 ## Country stores are shared. Local construction, harvests and housing
 ## belong to one seat each. Only the order-independent index is derived.
-const NAMES:=["村落","市镇","城市","都会"]
-const EXTRA_BEDS:=[0,5,11,19]
-const YIELD:=[1,2,3,4]
-const MIN_POP:=[19,53,112]
-const MIN_SCORE:=[27,45,63]
-const COST:=[5,8,12]
-const STOCK:=[0,28,74,138]
-const RADIUS:=[5,7,9,11]
-const HOUSES:=[6,9,13,18]
-const FARMS:=[6,9,12,15]
-const CENTERS:=["风车","集市","市政厅","城堡"]
+const NAMES:=["村落","市镇","城市","都会","超大城市"]
+const EXTRA_BEDS:=[0,5,11,19,20]
+const YIELD:=[1,2,3,4,5]
+const MIN_POP:=[19,53,112,235]
+const MIN_SCORE:=[27,45,63,72]
+const COST:=[5,8,12,15]
+const STOCK:=[0,28,74,138,240]
+const RADIUS:=[5,7,9,11,14]
+const HOUSES:=[6,9,13,18,34]
+const FARMS:=[6,9,12,15,25]
+const CENTERS:=["风车","集市","市政厅","城堡","王宫"]
 var sites:={}
 var lots:={}
 var districts:={}
 var revision:=0
 var pitch:=20
+
+const Plan=preload("res://town_plan.gd")
+var plans:={}
+
+func plan(s,h:int):
+	var stage:int=sites[h].tier
+	if not plans.has(h) or plans[h].tier!=stage:plans[h]=Plan.new(s,h,stage)
+	return plans[h]
+
+func _farmland(s,k:int,h:int,c:Dictionary,layout)->int:
+	var pick:=-1
+	var best:=-INF
+	# Scan the settlement catchment only during relocation. Existing
+	# plots keep their crop and ownership until there is a better site.
+	for i:int in s._footprint(h,c.radius).cells:
+		if layout.plots.has(i) or layout.streets.has(i) or s.territory[i]!=k:continue
+		if not s._site(i,3) or s._distance_sq(i,h)>110:continue
+		var score:float=s._site_quality(i,3,h)
+		for near in s._neighbors(i):
+			if s.objects[near]==3:score+=2.
+		if score>best:
+			best=score
+			pick=i
+	return pick
+
+func _outskirts(s,k:int,h:int,c:Dictionary,v:Dictionary):
+	if c.tier<1 or not c.farms or s._ticks<c.get("next_field",0):return
+	var layout=plan(s,h)
+	var moves:=3 if c.tier==4 else 2
+	c.next_field=s._ticks+350
+	for i in v.plots.keys():
+		if lots.get(i,-1)!=h or not layout.plots.has(i) or s._reserved.has(i):continue
+		var to:=_farmland(s,k,h,c,layout)
+		if to<0:return
+		var crop:int=s._fields[i]
+		s._set_object(i,0)
+		s._set_object(to,3,k)
+		s._fields[to]=crop
+		c.next_field=s._ticks+60
+		moves-=1
+		if moves==0:return
+
+func _civic(s,k:int,h:int):
+	var c:Dictionary=sites[h]
+	var special:Dictionary={}
+	var limit:int=[0,0,1,3,6][c.tier]
+	if limit:
+		var first:=1 if c.specialty=="矿业" else (0 if c.specialty=="海港" else 2)
+		var order:=[first,3+absi(hash(h))%4,3+(absi(hash(h))+2)%4,7,3+(absi(hash(h))+1)%4,3+(absi(hash(h))+3)%4]
+		for i in s.villages[k].assets:
+			if s.objects[i]==4 and lots.get(i,-1)==h:
+				special[i]=order[special.size()]
+				if special.size()>=limit:break
+	if special!=c.get("special",{}):
+		for i in c.get("special",{}):s.dirty_cells.append(i)
+		for i in special:s.dirty_cells.append(i)
+	c.special=special
 
 func configure(width:int):
 	pitch=10 if width<=128 else (14 if width==256 else 21)
@@ -50,7 +107,7 @@ func apart(s,i:int)->bool:
 	return true
 
 func _new_site(s,h:int)->Dictionary:
-	return {"tier":0,"pop":0,"houses":0,"farms":0,"barns":0,"towers":0,
+	return {"tier":0,"pop":0,"houses":0,"farms":0,"shops":0,"barns":0,"towers":0,
 		"founded":s._ticks,"progress":0,"trade":0.,"score":0,"wall":false,
 		"water":false,"shore":false,"port":false,"timber":0,"ore":0,"soil":0,
 		"roads":0,"specialty":"乡野","radius":5,"next":0,"pressure":0,"rival":-1,"next_move":0,"family":0}
@@ -87,6 +144,7 @@ func reindex(s,k:int):
 		c.landmark=-1
 		c.houses=0
 		c.farms=0
+		c.shops=0
 		c.barns=0
 		c.towers=0
 		v.extra_stock+=STOCK[c.tier]
@@ -94,6 +152,7 @@ func reindex(s,k:int):
 		if v.assets[i]==7:continue
 		lots.erase(i)
 		if v.towns:_index_lot(s,k,i,v.assets[i],1)
+	for hub in v.hubs:_civic(s,k,hub)
 
 func _register(s,h:int,add:bool):
 	var sector:int=((h/s.SIZE)>>6)*(s.SIZE>>6)+((h%s.SIZE)>>6)
@@ -108,6 +167,7 @@ func changed(s,i:int,old:int,previous:int,kind:int,k:int):
 			_refresh_trees(s,i)
 			sites.erase(i)
 			_register(s,i,false)
+			plans.erase(i)
 		elif old!=7:
 			sites[i]=_new_site(s,i)
 			_register(s,i,true)
@@ -115,8 +175,11 @@ func changed(s,i:int,old:int,previous:int,kind:int,k:int):
 		if k>=0 and k!=previous:reindex(s,k)
 		revision+=1
 		return
+	var old_home:int=lots.get(i,-1)
 	if old>=3 and previous>=0:_index_lot(s,previous,i,old,-1)
+	if old==4 and sites.has(old_home):_civic(s,previous,old_home)
 	if kind>=3 and k>=0:_index_lot(s,k,i,kind,1)
+	if kind==4 and lots.has(i):_civic(s,k,lots[i])
 
 func census(s,k:int)->Dictionary:
 	var v:Dictionary=s.villages[k]
@@ -146,10 +209,30 @@ func load_sites(s,saved:Dictionary,legacy:bool):
 			c.radius=maxi(RADIUS[c.tier],5+mini(3,v.pop/maxi(1,v.towns)/8))
 		reindex(s,k)
 	for h in sites:_register(s,h,true)
+	# Pre-4.3 archives have neither resource surveys nor city layouts.
+	# Finish this one-time migration before the first simulation tick.
+	if legacy and not sites.is_empty():
+		var hubs:=sites.keys()
+		var layouts:=[]
+		layouts.resize(hubs.size())
+		if s.parallel_enabled and hubs.size()>=128:
+			var task:=WorkerThreadPool.add_group_task(_prepare_old_site.bind(s,hubs,layouts),hubs.size(),mini(12,OS.get_processor_count()),false,"Settlement surveys")
+			WorkerThreadPool.wait_for_group_task_completion(task)
+		else:
+			for i in hubs.size():_prepare_old_site(i,s,hubs,layouts)
+		for i in hubs.size():plans[hubs[i]]=layouts[i]
 	revision+=1
 
+func _prepare_old_site(i:int,s,hubs:Array,layouts:Array):
+	# Workers only read the map and write their own site and output slot.
+	var h:int=hubs[i]
+	var c:Dictionary=sites[h]
+	_survey(s,h,c)
+	c.next=s._ticks+240+h%240
+	layouts[i]=Plan.new(s,h,c.tier)
+
 func commerce(h:int):
-	if sites.has(h):sites[h].trade=minf(24.,sites[h].trade+7.)
+	if sites.has(h):sites[h].trade=minf(24.,sites[h].trade+7.+minf(4.,sites[h].shops*.35))
 
 func beds(c:Dictionary,v:Dictionary)->int:
 	return 6+c.houses*((5 if "木工" in v.techs else 4)+EXTRA_BEDS[c.tier])
@@ -283,10 +366,11 @@ func grow(s,k:int,v:Dictionary):
 		elif c.port:c.specialty="海港"
 		elif c.roads>=3:c.specialty="驿路"
 		else:c.specialty="田园"
-		if previous<3:
+		if previous<4:
 			var ready:bool=c.pop>=MIN_POP[previous] and c.score>=MIN_SCORE[previous] and c.houses>=2+previous and c.farms>=2 and v.hunger==0 and v.stress==0 and v.food>=8
 			if previous>0:ready=ready and "木工" in v.techs
 			if previous>1:ready=ready and "文字" in v.techs
+			if previous==3:ready=ready and "城防" in v.techs and c.towers>0
 			var cost:int=COST[previous]
 			if ready:c.progress=mini(100,c.progress+clampi((c.score-MIN_SCORE[previous])/3+6,6,24))
 			else:c.progress=maxi(0,c.progress-3)
@@ -310,14 +394,18 @@ func grow(s,k:int,v:Dictionary):
 			v.extra_stock+=STOCK[c.tier]-STOCK[previous]
 		c.radius=maxi(6 if c.pop>=9 else 5,RADIUS[c.tier])
 		c.wall=c.tier>=2 and "城防" in v.techs and c.towers>0
-		if (previous==0)!=(c.tier==0):
+		if previous!=c.tier:
+			c.next_field=0
+		if previous!=c.tier or old_role!=c.specialty:_civic(s,k,h)
+		_outskirts(s,k,h,c,v)
+		if previous!=c.tier:
 			_refresh_trees(s,h)
 		if previous!=c.tier or old_wall!=c.wall or old_radius!=c.radius or (c.tier>=1 and old_role!=c.specialty):
 			_rebuild(s,k,h,c)
 
 func _refresh_trees(s,h:int):
-	for dx in range(-4,5):
-		for dz in range(-4,5):
+	for dx in range(-8,9):
+		for dz in range(-8,9):
 			var i:int=s._offset(h,dx,dz)
 			if i>=0 and s.objects[i]==1:s.dirty_cells.append(i)
 
@@ -325,8 +413,12 @@ func extra_yield(cell:int)->int:
 	var h:int=lots.get(cell,-1)
 	return YIELD[sites[h].tier]-1 if h>=0 and sites.has(h) else 0
 
-func core_radius(h:int)->int:
-	return 3 if sites.has(h) and sites[h].tier>=1 else 2
+const UNITS:=["集市商铺","手工作坊","驿馆","面包坊"]
+
+func unit(s,cell:int)->int:
+	var home:int=lots.get(cell,-1)
+	if home<0:return 0
+	return plan(s,home).districts.get(cell,0)
 
 func distance(s,a:int,b:int)->float:
 	var w:int=s.SIZE
@@ -335,7 +427,7 @@ func distance(s,a:int,b:int)->float:
 	var arc:=mini(dx,w-dx)*cos((b/w+.5+dz*.5-w*.25)*TAU/w)
 	return sqrt(arc*arc+dz*dz)
 
-const MONUMENTS:=["灯塔","冶炼坊","商会"]
+const MONUMENTS:=["灯塔","冶炼坊","商会","天文台","大教堂","浴场","学宫","大剧院"]
 
 func center(h:int,v:Dictionary)->String:
 	var c:Dictionary=sites[h]
@@ -346,11 +438,7 @@ func monument(cell:int)->int:
 	var h:int=lots.get(cell,-1)
 	if h<0 or not sites.has(h):return -1
 	var c:Dictionary=sites[h]
-	if c.tier<2:return -1
-	# One landmark per city. The chosen house retains its beds upstairs.
-	if c.get("landmark",-1)!=cell:return -1
-	if c.specialty=="矿业":return 1
-	return 0 if c.specialty=="海港" else 2
+	return c.get("special",{}).get(cell,-1)
 
 func title(h:int)->String:
 	if not sites.has(h):return "聚落"
