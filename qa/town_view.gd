@@ -58,4 +58,16 @@ func run():
 	if args.has("districts"):
 		for h in [165337,255766,288465]:
 			if app.sim.urban.sites.has(h):await capture(str(h),h,15.,.81)
+	if args.has("metro"):
+		var world=app.sim
+		var largest:=[]
+		for h:int in world.urban.sites:
+			var c=world.urban.sites[h]
+			if c.tier==4:largest.append(Vector2i(c.pop,h))
+		largest.sort()
+		for j in mini(4,largest.size()):
+			var h=largest[-1-j].y
+			await capture("city%d"%j,h,23.,.62)
+		app.command("town%d"%best)
+		await capture("urban",best,31.,.43)
 	app.finish()

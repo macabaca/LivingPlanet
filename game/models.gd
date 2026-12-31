@@ -23,9 +23,11 @@ const CAMP := MILL+1
 const MARKET:=CAMP+1
 const HALL:=MARKET+1
 const CASTLE:=HALL+1
-const ROW:=CASTLE+1
+const PALACE:=CASTLE+1
+const ROW:=PALACE+1
 const SPECIAL:=ROW+7
-const SAILS := SPECIAL+3
+const SHOPS:=SPECIAL+8
+const SAILS := SHOPS+4
 const BANNER := SAILS+1
 const PERSON := BANNER+1
 const SOLDIER := PERSON+2
@@ -148,8 +150,10 @@ func _ready() -> void:
 	_add(MARKET,City.market(),true)
 	_add(HALL,City.hall(),true)
 	_add(CASTLE,City.castle(),true)
+	_add(PALACE,City.palace(),true)
 	for j in 7:_add(ROW+j,City.homes(j),true)
-	for j in 3:_add(SPECIAL+j,City.landmark(j),true)
+	for j in 8:_add(SPECIAL+j,City.landmark(j),true)
+	for j in 4:_add(SHOPS+j,City.shop(j),true)
 	add_child(_walls)
 	_walls.setup(_enamel)
 	_add(SAILS,Art.sails(Art.DYE),true)
@@ -539,7 +543,7 @@ func _in_town(i:int)->bool:
 		for hub:int in _world._hub_bins[sector]:
 			if _urban.sites[hub].tier<1:continue
 			var dx:=absi(i%N-hub%N)
-			if mini(dx,N-dx)<=4 and absi(i/N-hub/N)<=4:return true
+			if mini(dx,N-dx)<=8 and absi(i/N-hub/N)<=8 and _urban.plan(_world,hub).plots.has(i):return true
 	return false
 
 func _make(i: int) -> void:
@@ -599,12 +603,19 @@ func _make(i: int) -> void:
 			else:
 				var unique:int=_urban.monument(i)
 				var style:=2*(tier-1)+(rand&1)
-				if tier==3:
-					var hub:int=_urban.lots[i]
-					style=4+((hub%3+(1 if rand%4==0 else 0))%3)
+				var hub:int=_urban.lots[i]
+				var layout=_urban.plan(_world,hub)
+				if tier>=3:
+					style=4+((hub+layout.districts.get(i,0)+(1 if rand%5==0 else 0))%3)
 				mesh_id=SPECIAL+unique if unique>=0 else ROW+style
 				angle = -PI*.5 if (rand>>2)%4==0 else 0.
-				scale_factor=.91+.01*(rand%10)
+				for dir in [Vector2i.DOWN,Vector2i.RIGHT,Vector2i.LEFT,Vector2i.UP]:
+					if layout.streets.has(_world._offset(i,dir.x,dir.y)):
+						angle=atan2(dir.x,dir.y)
+						break
+				angle+=.025*((rand%7)-3)
+				scale_factor=.84+.014*(rand%12)
+				jitter=.034
 		5:
 			mesh_id = BARN
 			scale_factor=.61
@@ -613,8 +624,13 @@ func _make(i: int) -> void:
 			mesh_id = TOWER+int(nation.get("techs",[]).has("城防"))
 			scale_factor=.59
 			angle = 0.06
+		8:
+			mesh_id=SHOPS+_urban.unit(_world,i)
+			scale_factor=.875+.01*(rand%12)
+			angle=(rand%7-3)*.057
 		7:
 			mesh_id = _hub_mesh(nation,i)
+			if mesh_id==PALACE:scale_factor=1.22
 			if mesh_id in [MILL,CAMP]:
 				angle = 0.12+0.08*(clan%5)
 				scale_factor = .76 if mesh_id==MILL else .79

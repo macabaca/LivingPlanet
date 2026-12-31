@@ -687,13 +687,13 @@ func _town(h:int):
 		_text(box,boxes[i][0],0,9,156,30,16,SOFT,true,true)
 		_text(box,str(boxes[i][1]),0,36,156,51,26,GOLD if i==4 else CREAM,true,true)
 	var block:=_box(page,32,222,816,131,NIGHT,14)
-	var unique:String="  ·  城墙" if c.wall else ""
-	if tier>=2 and c.houses and c.get("landmark",-1)>=0:unique+="  ·  "+u.MONUMENTS[u.monument(c.landmark)]
-	_text(block,u.center(h,v)+unique,21,8,770,36,21,MINT,true)
+	var unique:String=("  ·  双重城墙" if tier==4 else "  ·  城墙") if c.wall else ""
+	for id in c.get("special",{}).values():unique+=" · "+u.MONUMENTS[id]
+	_fit(block,u.center(h,v)+unique,21,8,770,36,20,MINT,true)
 	var shore:="河流" if c.water else ("沿海" if c.shore or c.port else "内陆")
 	if c.port:shore+=" · 港口"
 	_text(block,"%s     畅通方向 %d / 4     林木 %d     矿岩 %d     沃土 %d 格"%[shore,c.roads,c.timber,c.ore,c.soil],21,47,778,33,17)
-	_text(block,"近期贸易 %d / 24     已掌握科技 %d 项     每块农田产量 ×%d     %s"%[roundi(c.trade),v.techs.size(),u.YIELD[tier],"战争中" if not v.wars.is_empty() else "和平时期"],21,82,778,33,17,SOFT)
+	_text(block,"近期贸易 %d / 24     商铺与工坊 %d     科技 %d 项     农田产量 ×%d     %s"%[roundi(c.trade),c.shops,v.techs.size(),u.YIELD[tier],"战争中" if not v.wars.is_empty() else "和平时期"],21,82,778,33,17,SOFT)
 	var market:=_box(page,32,367,816,78,NIGHT,14)
 	if valid:
 		var name_other:String=world.villages[world.owners[focus]].name+" · "+u.title(focus)
@@ -705,18 +705,19 @@ func _town(h:int):
 	else:
 		_text(market,"周边竞争   低",21,5,740,37,18,MINT,true)
 		_text(market,"目前没有更大的邻城分走本地的商贸机会。",21,37,755,33,16,SOFT)
-	var next:="都会  ·  已达到最高阶段"
+	var next:="超大城市  ·  已达到最高阶段"
 	var detail:="多层街区容纳更多居民，人口仍受土地、住房与粮食限制。"
-	if tier<3:
+	if tier<4:
 		next="发展为%s    %d%%"%[u.NAMES[tier+1],c.progress]
 		detail="人口 %d / %d    发展条件 %d / %d    木材 %d / %d"%[n,u.MIN_POP[tier],c.score,u.MIN_SCORE[tier],maxi(0,v.wood-world._committed_wood(v)),u.COST[tier]]
 		if v.hunger or v.stress or v.food<8:detail+="    等待粮食与承载恢复"
 		elif c.houses<2+tier or c.farms<2:detail+="    需 %d 栋住宅和 2 块田"%(2+tier)
 		elif tier>=1 and "木工" not in v.techs:detail+="    等待木工"
 		elif tier>=2 and "文字" not in v.techs:detail+="    等待文字"
+		elif tier==3 and ("城防" not in v.techs or c.towers==0):detail+="    需要城防与哨塔"
 	_text(page,next,36,454,801,36,19,CREAM,true)
 	_box(page,36,494,808,7,EDGE,4)
-	if c.progress>0 or tier==3:_box(page,36,494,808 if tier==3 else roundi(8.08*c.progress),7,MINT,4)
+	if c.progress>0 or tier==4:_box(page,36,494,808 if tier==4 else roundi(8.08*c.progress),7,MINT,4)
 	_text(page,detail,36,504,812,37,16,SOFT)
 	_button("nation%d"%k,"国家档案",34,554,150,47)
 	_button("towns","聚落名录",197,554,150,47)
