@@ -6,6 +6,7 @@ var SIZE: int = 256
 var ROWS: int = 128
 var CELLS: int = SIZE * ROWS
 var navy = preload("res://maritime.gd").new()
+var urban=preload("res://settlements.gd").new()
 var members := []
 var population_limit := 1600
 const MAX_NATIONS := 2048
@@ -77,6 +78,9 @@ func _size_world(options: Dictionary) -> void:
 	if SIZE not in Sizes.LOADABLE: SIZE = 1024
 	settings.width = SIZE
 	_population = preload("res://demography.gd").new()
+	urban=preload("res://settlements.gd").new()
+	urban.configure(SIZE)
+	_population.spacing=urban.pitch
 	_regrowth.clear()
 	_plot_bins.clear()
 	_harvest_rates.clear()
@@ -173,9 +177,9 @@ func _pick_sites(count: int, generator=null) -> Array:
 			if k > 0:
 				var distance := sqrt(float(_distance_sq(i,sites.back())))
 				nearest[idx] = minf(nearest[idx],distance)
-				if nearest[idx] < 10: continue
+				if nearest[idx] < urban.pitch: continue
 				if k % 2 == 1:
-					score -= absf(distance-23.0) * 0.72
+					score -= absf(distance-26.0) * 0.72
 					if distance < 18 or distance > 30: score -= 16
 				else:
 					score += minf(nearest[idx] * 160.0 / SIZE,42.0)
@@ -233,6 +237,8 @@ func _log_event(message: String) -> void:
 
 func _set_object(i: int, kind: int, owner: int = -1) -> void:
 	if objects[i] == kind and owners[i] == owner: return
+	var old:=objects[i]
+	var previous:=owners[i]
 	var rock_changed:bool=objects[i]==2 or kind==2
 	if objects[i] == 3:
 		_fields.erase(i)
@@ -243,6 +249,7 @@ func _set_object(i: int, kind: int, owner: int = -1) -> void:
 	if owner >= 0: _account(owner, i, kind, 1)
 	objects[i] = kind
 	owners[i] = owner
+	if old>=3 or kind>=3:urban.changed(self,i,old,previous,kind,owner)
 	# Removing bare rock restores usable ground even when borders stay put.
 	if rock_changed and territory[i]>=0:
 		_population.transfer(self,i,territory[i],territory[i])
@@ -336,10 +343,8 @@ func _found(k:int, center:int, founders:Array) -> void:
 
 func _population_change(k:int,amount:int) -> void:
 	var v:Dictionary=villages[k]
-	var before:int=v.pop
 	v.pop+=amount
-	var step_size:=8*maxi(1,v.towns)
-	if mini(3,floori(before/float(step_size)))!=mini(3,floori(v.pop/float(step_size))):
+	if v.pop==0 or v.pop==amount:
 		_pending[k]=true
 		_borders_dirty=true
 
@@ -548,8 +553,8 @@ func _rebuild_claims() -> void:
 		var v: Dictionary = villages[k]
 		var targets := {}
 		if v.pop>0:
-			var radius := 5 + mini(3,floori(v.pop/maxf(1,v.towns)/8.0))
 			for hub in v.hubs:
+				var radius:int=urban.sites[hub].radius
 				var area := _footprint(hub,radius)
 				var cells: Array = area.cells
 				var distances: PackedInt32Array = area.distance
@@ -656,8 +661,14 @@ func _register_tree(i:int) -> void:
 	_woodlots[b].append(i)
 
 func _gather_tree(p:Dictionary,at:int,job:String) -> bool:
-	# Only query lots that can intersect the walking budget, prioritising
-	# the closest unclaimed tree instead of flood-filling exhausted forests.
+	# Keep the same demand check and walking budget. Lumber crews try
+	# reachable trees in their own settlement before going outside.
+	var inner:Array[int]=[]
+	var home:=-1
+	var radius:=0
+	if job=="tree" and p.clan>=0 and villages[p.clan].towns:
+		home=_nearest(p.clan,at)
+		radius=urban.core_radius(home)
 	var nearest := -1
 	var best := 100
 	var span := SIZE>>4
@@ -669,10 +680,20 @@ func _gather_tree(p:Dictionary,at:int,job:String) -> bool:
 			if not _woodlots.has(b): continue
 			for i in _woodlots[b]:
 				var d := _distance_sq(i,at)
-				if d>best or (d==best and i>=nearest) or _reserved.has(i): continue
+				if d>100 or _reserved.has(i):continue
 				if navy._rev==terrain_rev and navy.atlas.land[i]!=navy.atlas.land[at]: continue
+				if home>=0:
+					var delta:=absi(i%SIZE-home%SIZE)
+					if mini(delta,SIZE-delta)<=radius and absi(i/SIZE-home/SIZE)<=radius:
+						inner.append(d*CELLS+i)
+						continue
+				if d>best or (d==best and i>=nearest):continue
 				best=d
 				nearest=i
+	if not inner.is_empty():
+		inner.sort()
+		for candidate in inner:
+			if _path(p,job,candidate%CELLS):return true
 	return nearest>=0 and _path(p,job,nearest)
 
 func _pasture(i: int) -> bool:
@@ -851,7 +872,7 @@ func _path(p: Dictionary, job: String, goal: int = -1, direct_only:bool=false) -
 		_seen.fill(0)
 		_stamp = 1
 	_seen[from] = _stamp
-	if goal>=0 and job in ["trade","mission","soldier"]:
+	if goal>=0 and (job in ["trade","mission","soldier"] or (job=="walk" and objects[goal]==7)):
 		return _journey(p,job,goal)
 	var head := 0
 	var tail := 1
@@ -1013,6 +1034,7 @@ func settleable(at:int, first:bool=false) -> bool:
 	# A new centre needs connected, productive, unclaimed hinterland.
 	# Never count the far shore of a channel or land behind a cliff.
 	if at<0 or at>=CELLS or territory[at]>=0 or objects[at]>=2: return false
+	if not urban.apart(self,at):return false
 	var frontier:=[at]
 	var seen:={at:true}
 	var head:=0
@@ -1037,7 +1059,7 @@ func _site(i: int, kind: int, worker:int=-1) -> bool:
 	if i<0 or i>=CELLS or not _arable(i) or objects[i]!=0 or navy.ports.has(i): return false
 	if _reserved.has(i) and _reserved[i]!=worker: return false
 	if kind in [3,7] and _biome(i) in [5,8]: return false
-	if kind==3: return true
+	if kind in [3,4,5,6]:return true
 	for sector in _around(i):
 		if not _hub_bins.has(sector): continue
 		for hub in _hub_bins[sector]:
@@ -1063,28 +1085,46 @@ func _build_work(p: Dictionary, v: Dictionary, home:int=-1) -> bool:
 	var at:=_cell(p)
 	var hub:=(home if home>=0 else _nearest(p.clan,at)) if v.towns else at
 	if v.projects.has(hub) or elapsed<v.next_bids.get(hub,0.0): return false
-	var kind:=_population.request(self,v,p.clan,at)
+	var kind:=_population.request(self,v,p.clan,at,hub)
 	if kind==0:
-		v.next_restock=elapsed+1.5
+		v.next_bids[hub]=elapsed+1.5
 		return false
 	if v.wood<BUILD_COST[kind] or v.wood<_committed_wood(v)+BUILD_COST[kind]:
-		v.next_restock=elapsed+0.7
+		v.next_bids[hub]=elapsed+0.7
 		return false
 	v.next_bids[hub]=elapsed+2.5
-	var r:=14 if kind==7 and v.towns else 5
+	var tier:int=urban.sites[hub].tier if v.towns else 0
+	var r:=mini(6,4+tier) if kind==3 else (3+tier/2)
+	if kind==7:r=urban.pitch+8 if v.towns else 5
 	var best:=-INF
 	var chosen:=-1
 	var options:=0
-	for attempt in (16 if kind==7 else 10):
-		var i:=_offset(hub,_rng.randi_range(-r,r),_rng.randi_range(-r,r))
+	for attempt in (26 if kind==7 else 23):
+		var dx:=_rng.randi_range(-r,r)
+		var dz:=_rng.randi_range(-r,r)
+		var dist:=dx*dx+dz*dz
+		if kind==7 and v.towns and (dist<urban.pitch*urban.pitch or dist>r*r):continue
+		if kind==3 and (dist<10 or dist>r*r):continue
+		if kind in [5,6] and dist<5:continue
+		if kind in [4,5,6] and (dist>r*r or dist==0):continue
+		var i:=_offset(hub,dx,dz)
 		if i<0 or (kind!=7 and territory[i]!=p.clan): continue
-		if _distance_sq(at,i)>484 or not _site(i,kind): continue
+		if _distance_sq(at,i)>(1156 if kind==7 else 256) or not _site(i,kind): continue
 		var rating:=_site_quality(i,kind,at)
+		if kind==4:
+			rating-=dist*.38+abs(elevation[i]-elevation[hub])*1.2
+			if dx==0 or dz==0:rating-=2.5
+			if tier>=1:
+				for edge in _neighbors(i):
+					if objects[edge]==4:rating+=1.5
+		if kind==3:
+			for edge in _neighbors(i):
+				if objects[edge]==3:rating+=2.0
 		if rating>best:
 			best=rating
 			chosen=i
 		options+=1
-		if options>=(4 if kind in [3,7] else 2): break
+		if options>=5:break
 	if chosen<0 or not _path(p,"pioneer" if kind==7 else "house",chosen): return false
 	p.build=kind
 	p.project=hub
@@ -1154,7 +1194,8 @@ func _choose_job(p: Dictionary, planned_home:int=-1, planned_field:int=-2) -> vo
 func _deposit(p: Dictionary) -> void:
 	var v: Dictionary = villages[p.clan]
 	if p.cargo == 1:
-		var grain:=6 if "农耕" in v.techs else 5
+		var grain:=(6 if "农耕" in v.techs else 5)*int(p.get("bundles",1))
+		p.erase("bundles")
 		v.food+=grain
 		v.deliveries+=grain
 	if p.cargo == 2: v.wood += 4 if "木工" in v.techs else 3
@@ -1175,12 +1216,15 @@ func _finish(p: Dictionary) -> void:
 					and _population.can_complete(v,p.clan,p.build) and _site(i,p.build,p.id)):
 				v.wood -= BUILD_COST[p.build]
 				_set_object(i, p.build, p.clan)
-				if p.build == 7: civil.record(self,[p.clan],"%s建成第%d座聚落（%s）" % [v.name, v.towns, hub_type(v)])
+				if p.build == 7:
+					urban.settle(self,p,i)
+					civil.record(self,[p.clan],"%s建成第%d座聚落" % [v.name, v.towns])
 				else: _log_event(v.name + "建成" + OBJECT_NAMES[p.build])
 		"farm":
 			if _fields.get(i,0) >= 100 and owners[i] == p.clan:
 				_fields[i] = 0
 				p.cargo = 1
+				p.bundles=1+urban.extra_yield(i)
 		"food":
 			if objects[i] == 1: p.cargo = 1
 		"tree":
@@ -1252,6 +1296,7 @@ func _settlement_tick() -> void:
 	for k in range(_ticks%10,villages.size(),10):
 		var v: Dictionary = villages[k]
 		if v.pop == 0: continue
+		if (_ticks/10)%6==(k/10)%6: urban.grow(self,k,v)
 		var production:=0
 		var water:=3 if "灌溉" in v.techs else 0
 		for i in v.plots:
@@ -1264,7 +1309,7 @@ func _settlement_tick() -> void:
 			else:
 				if not _arable(i):continue
 				rate=_crop_rate(i,season)+water
-			production+=rate
+			production+=rate*(1+urban.extra_yield(i)) if v.extra_fields>0 else rate
 			var grown:int=_fields[i]
 			if grown<100: _fields[i]=mini(100,grown+rate)
 		v.farm_rate=production
@@ -1361,7 +1406,8 @@ func apply(tool: String, cell: int, radius: int) -> String:
 						_population.transfer(self,i,territory[i],territory[i])
 					for sector in _around(i):
 						for hub in _hub_bins.get(sector,{}):
-							if _distance_sq(i,hub)<=81:
+							if _distance_sq(i,hub)<=121:
+								urban.sites[hub].next=0
 								_reach.erase(hub)
 								_pending[owners[hub]]=true
 					_borders_dirty=true
@@ -1414,9 +1460,10 @@ func describe(cell: int) -> String:
 	if navy.ports.has(cell): title = "港口"
 	if owners[cell] >= 0:
 		var v: Dictionary = villages[owners[cell]]
-		if objects[cell]==7: title = hub_type(v)
-		if objects[cell]==4 and cell%5==0 and ("文字" in v.techs or v.government=="神权领地"):
-			title = "祈堂民居 · " + v.faith
+		if objects[cell]==7 and urban.sites.has(cell):title=urban.title(cell)+" · "+urban.center(cell,v)
+		if objects[cell]==4:
+			var special:=urban.monument(cell)
+			title=urban.MONUMENTS[special] if special>=0 else ["民居","联排住宅","多层街屋","高层街屋"][urban.residence(cell)]
 		title = v.name + " · " + title
 	if objects[cell] == 3: title += " %d%%" % _fields[cell]
 	var resident_pool: Dictionary = members[territory[cell]] if territory[cell]>=0 else _roam.get(_bin(cell),{})
@@ -1431,7 +1478,7 @@ func describe(cell: int) -> String:
 func dump(clone:bool=true) -> Dictionary:
 	var census := []
 	for group in members: census.append(group.keys())
-	var state := {"version":4, "regrowth":_regrowth, "navy":navy.dump(), "census":census, "geo":geo, "settings":settings, "seed":seed_value, "random":_rng.state, "ticks":_ticks, "carry":_carry,
+	var state := {"version":5, "settlements":urban.sites, "regrowth":_regrowth, "navy":navy.dump(), "census":census, "geo":geo, "settings":settings, "seed":seed_value, "random":_rng.state, "ticks":_ticks, "carry":_carry,
 		"uid":_uid, "elevation":elevation, "objects":objects, "owners":owners, "people":people,
 		"animals":animals, "villages":villages, "events":events, "fields":_fields, "reserved":_reserved}
 	# The streaming writer holds the simulation paused for the view's lifetime.
@@ -1506,6 +1553,7 @@ func restore(data: Dictionary, clone:bool=true) -> void:
 			var b := _bin(hub)
 			if not _hub_bins.has(b): _hub_bins[b]={}
 			_hub_bins[b][hub] = true
-	_rebuild_claims()
 	navy.restore(self,state.get("navy",{}))
 	if not state.has("navy"): navy.prepare(self)
+	urban.load_sites(self,state.get("settlements",{}),not state.has("settlements"))
+	_rebuild_claims()

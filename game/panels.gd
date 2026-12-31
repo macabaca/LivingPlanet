@@ -108,10 +108,15 @@ func show_page(key: String, sim, history: Array, has_save: bool) -> void:
 		"help": _help()
 		"history": _history()
 		"nations": _nations()
+		"towns":
+			overview_tab=1
+			_nations()
 		"fleet": _fleet()
 		_:
 			if key.begins_with("nation"):
 				_nation(key.trim_prefix("nation").to_int())
+			elif key.begins_with("town"):
+				_town(key.trim_prefix("town").to_int())
 			elif key in DETOUR:
 				_confirm(key)
 
@@ -584,7 +589,7 @@ func _nations() -> void:
 	if overview_tab == 2:
 		names = ["国家","政体","领袖","建国","消亡","科技","战死"]
 	if overview_tab == 1:
-		names = ["所属国家","聚落","坐标","人口","住房","农田","粮食"]
+		names = ["所属国家","聚落","坐标","人口","床位","农田","竞争"]
 	var xx := [72,208,352,490,585,673,764]
 	if compare:
 		names = ["国家","规模","人口","承载","聚落","陆块","国土格"]
@@ -614,14 +619,17 @@ func _nations() -> void:
 	if matches.is_empty():
 		var msg: String = ["四位或更多自由居民聚集、资源充足后可建立国家。你也可以用移民笔刷安置居民。","还没有聚落。","尚未有国家消亡。","尚未有国家在多个陆块建立聚落。","尚无国家政务记录。"][overview_tab]
 		_notice(list,msg if counts[overview_tab] == 0 else "找不到符合条件的国家。请换个关键词试试。")
-	var hint: String = ["点击表头排序，点击国名查看人口与版图","人口与资源为全国合计","点击国名查阅已消亡国家的档案","跨海国家在多个独立陆块设有聚落","点击国名查阅政治、科技与外交"][overview_tab]
+	var hint: String = ["点击表头排序，点击国名查看人口与版图","点击聚落查看本地发展和邻城影响","点击国名查阅已消亡国家的档案","跨海国家在多个独立陆块设有聚落","点击国名查阅政治、科技与外交"][overview_tab]
 	var offset := _pages("nations",matches.size(),8,hint)
+	var local_counts:={}
+	var urban=world.get("urban")
 	for slot in range(offset,mini(offset+8,matches.size())):
 		var id := int(matches[slot].x)
 		var i := int(matches[slot].y)
 		var v = world.villages[id]
 		var row := _row(list,52)
-		_click(row,"nation%d"%id,0,0,866,52)
+		var local:bool=overview_tab==1 and urban!=null and urban.sites.has(v.hubs[i])
+		_click(row,("town%d"%v.hubs[i]) if local else "nation%d"%id,0,0,866,52)
 		_arms(row,id,12,3,45)
 		var state := "和平"
 		if not v.wars.is_empty():
@@ -641,7 +649,12 @@ func _nations() -> void:
 		if overview_tab == 1:
 			var hub: int = v.hubs[i]
 			location = "hub%d"%hub
-			cells = [v.name,"首都" if hub==v.center else "聚落 %d"%(i+1),_coord(hub),v.pop,v.houses,v.farms,v.food]
+			if local:
+				if not local_counts.has(id):local_counts[id]=urban.census(world,id)
+				var c:Dictionary=urban.sites[hub]
+				var impact:="强" if c.pressure>=40 else ("中" if c.pressure>=18 else ("弱" if c.pressure else "低"))
+				cells=[v.name,urban.title(hub),_coord(hub),local_counts[id][hub],urban.beds(c,v),c.farms,impact]
+			else:cells=[v.name,"首都" if hub==v.center else "聚落 %d"%(i+1),_coord(hub),"—","—","—","—"]
 		for j in cells.size():
 			var color := CREAM
 			if j==6 and overview_tab == 4:
@@ -653,6 +666,61 @@ func _nations() -> void:
 		_click(row,"nation%d"%id,873,0,73,52,"档案")
 		if overview_tab != 2:
 			_click(row,location,952,0,77,52,"定位")
+
+func _town(h:int):
+	var u=world.get("urban")
+	if not u or not u.sites.has(h):
+		_nations()
+		return
+	var k:int=world.owners[h]
+	var v:Dictionary=world.villages[k]
+	var c:Dictionary=u.sites[h]
+	var n:int=u.census(world,k)[h]
+	var tier:int=c.tier
+	var focus:int=c.rival
+	var valid:bool=c.pressure>0 and u.sites.has(focus)
+	_sheet(880,624,"%s  ·  %s"%[v.name,u.title(h)],"house")
+	_text(page,("首都" if h==v.center else "聚落")+"   "+_coord(h),522,20,187,48,17,SOFT,true,true)
+	var boxes:=[["本地人口",n],["床位",u.beds(c,v)],["住宅",c.houses],["农田",c.farms],["发展条件","%d / 100"%c.score]]
+	for i in boxes.size():
+		var box:=_box(page,32+165*i,107,156,98,NIGHT,14)
+		_text(box,boxes[i][0],0,9,156,30,16,SOFT,true,true)
+		_text(box,str(boxes[i][1]),0,36,156,51,26,GOLD if i==4 else CREAM,true,true)
+	var block:=_box(page,32,222,816,131,NIGHT,14)
+	var unique:String="  ·  城墙" if c.wall else ""
+	if tier>=2 and c.houses and c.get("landmark",-1)>=0:unique+="  ·  "+u.MONUMENTS[u.monument(c.landmark)]
+	_text(block,u.center(h,v)+unique,21,8,770,36,21,MINT,true)
+	var shore:="河流" if c.water else ("沿海" if c.shore or c.port else "内陆")
+	if c.port:shore+=" · 港口"
+	_text(block,"%s     畅通方向 %d / 4     林木 %d     矿岩 %d     沃土 %d 格"%[shore,c.roads,c.timber,c.ore,c.soil],21,47,778,33,17)
+	_text(block,"近期贸易 %d / 24     已掌握科技 %d 项     每块农田产量 ×%d     %s"%[roundi(c.trade),v.techs.size(),u.YIELD[tier],"战争中" if not v.wars.is_empty() else "和平时期"],21,82,778,33,17,SOFT)
+	var market:=_box(page,32,367,816,78,NIGHT,14)
+	if valid:
+		var name_other:String=world.villages[world.owners[focus]].name+" · "+u.title(focus)
+		var distance:=roundi(u.distance(world,h,focus))
+		_text(market,"周边竞争   %s     %s  ·  相距约 %d 格"%["强" if c.pressure>=40 else ("中" if c.pressure>=18 else "弱"),name_other,distance],21,4,630,37,18,GOLD,true)
+		var impact:="同国居民可能迁往有空房的大城。" if world.owners[focus]==k else "跨国竞争只影响当地发展。"
+		_text(market,"本地贸易和家庭增长放缓。"+impact,21,37,635,33,16,SOFT)
+		_click(market,"town%d"%focus,655,16,139,45,"查看邻城")
+	else:
+		_text(market,"周边竞争   低",21,5,740,37,18,MINT,true)
+		_text(market,"目前没有更大的邻城分走本地的商贸机会。",21,37,755,33,16,SOFT)
+	var next:="都会  ·  已达到最高阶段"
+	var detail:="多层街区容纳更多居民，人口仍受土地、住房与粮食限制。"
+	if tier<3:
+		next="发展为%s    %d%%"%[u.NAMES[tier+1],c.progress]
+		detail="人口 %d / %d    发展条件 %d / %d    木材 %d / %d"%[n,u.MIN_POP[tier],c.score,u.MIN_SCORE[tier],maxi(0,v.wood-world._committed_wood(v)),u.COST[tier]]
+		if v.hunger or v.stress or v.food<8:detail+="    等待粮食与承载恢复"
+		elif c.houses<2+tier or c.farms<2:detail+="    需 %d 栋住宅和 2 块田"%(2+tier)
+		elif tier>=1 and "木工" not in v.techs:detail+="    等待木工"
+		elif tier>=2 and "文字" not in v.techs:detail+="    等待文字"
+	_text(page,next,36,454,801,36,19,CREAM,true)
+	_box(page,36,494,808,7,EDGE,4)
+	if c.progress>0 or tier==3:_box(page,36,494,808 if tier==3 else roundi(8.08*c.progress),7,MINT,4)
+	_text(page,detail,36,504,812,37,16,SOFT)
+	_button("nation%d"%k,"国家档案",34,554,150,47)
+	_button("towns","聚落名录",197,554,150,47)
+	_button("hub%d"%h,"定位聚落",665,550,180,53,true)
 
 func _nation(id: int) -> void:
 	if id<0 or id>=world.villages.size():
@@ -753,9 +821,12 @@ func _nation(id: int) -> void:
 		for i in mini(8,v.hubs.size()):
 			var hub: int = v.hubs[i]
 			var row := _row(list,52)
-			_click(row,"hub%d"%hub,0,0,385,52)
+			var urban=world.get("urban")
+			var local:bool=urban!=null and urban.sites.has(hub)
+			_click(row,("town%d" if local else "hub%d")%hub,0,0,293 if local else 385,52)
+			if local:_click(row,"hub%d"%hub,294,0,91,52)
 			_sprite(row,"house",12,9,33)
-			_text(row,"首都" if hub==v.center else "聚落 %d"%(i+1),61,0,100,52,16,CREAM,true)
+			_text(row,urban.title(hub) if local else ("首都" if hub==v.center else "聚落 %d"%(i+1)),61,0,100,52,16,CREAM,true)
 			_text(row,"%d, %d"%[hub%world.SIZE,floori(float(hub)/world.SIZE)],166,0,123,52,16,SOFT)
 			_sprite(row,"pin",300,14,24)
 			_text(row,"定位",330,0,50,52,16,GOLD,true)
@@ -1079,17 +1150,21 @@ func _realm(id:int, hero:Control) -> void:
 		_text(book,"暂无聚落",0,54,604,110,17,SOFT,false,true)
 	for j in mini(4,hubs.size()-holdings_page*4):
 		var record: Vector3i = hubs[holdings_page*4+j]
-		var row := _click(book,"hub%d"%record.z,10,9+49*j,585,45)
+		var urban=world.get("urban")
+		var local:bool=urban!=null and urban.sites.has(record.z)
+		var row := _click(book,("town%d" if local else "hub%d")%record.z,10,9+49*j,482 if local else 585,45)
+		if local:_click(book,"hub%d"%record.z,495,9+49*j,100,45,"定位")
 		var seat: bool = record.z==v.center
 		var civil = world.get("civil")
 		var autonomous: bool = civil!=null and civil.has_method("autonomous") and civil.autonomous(world,id,record.z)
 		_sprite(row,"nations" if seat else "house",11,8,28)
-		_text(row,"首都" if seat else "聚落 %d"%(record.y+1),52,0,101,45,16,CREAM,true)
+		_text(row,urban.title(record.z) if local else ("首都" if seat else "聚落 %d"%(record.y+1)),52,0,101,45,16,CREAM,true)
 		_text(row,"本土" if record.x==0 else "海外 %d"%record.x,158,0,107,45,16,GOLD if record.x>0 else SOFT,true)
 		_text(row,"自治" if autonomous else "直辖",274,0,71,45,16,MINT if autonomous else CREAM)
 		_text(row,_coord(record.z),349,0,136,45,16,SOFT)
-		_sprite(row,"pin",499,10,24)
-		_text(row,"定位",532,0,51,45,16,GOLD,true)
+		if not local:
+			_sprite(row,"pin",499,10,24)
+			_text(row,"定位",532,0,51,45,16,GOLD,true)
 		row.mouse_entered.connect(_mark_hub.bind(record.y))
 		row.mouse_exited.connect(_mark_hub.bind(-1))
 	_text(page,"治理与储备",657,497,162,55,20,MINT,true)

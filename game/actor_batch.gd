@@ -42,7 +42,7 @@ func run(s,last:int,stride:int,parallel:bool) -> void:
 				FORAGE: s._forage(people[cmd.x],cmd.z)
 				WORK: s._choose_job(people[cmd.x],cmd.z,cmd.w)
 				PAUSE_BUILD:
-					s.villages[cmd.x].next_restock=s.elapsed+cmd.z*0.1
+					s.villages[cmd.x].next_bids[cmd.w]=s.elapsed+cmd.z*0.1
 				FIELD:
 					var p:Dictionary=people[cmd.x]
 					if not reserved.has(cmd.w) and fields.get(cmd.w,0)>=100:
@@ -59,6 +59,7 @@ func run(s,last:int,stride:int,parallel:bool) -> void:
 					if fields.get(cmd.z,0)>=100 and s.owners[cmd.z]==p.clan:
 						fields[cmd.z]=0
 						p.cargo=1
+						p.bundles=1+s.urban.extra_yield(cmd.z)
 					if reserved.get(cmd.z,-1)==p.id: reserved.erase(cmd.z)
 
 func _route(p:Dictionary,at:int,to:int,job:String,map:PackedInt32Array,size:int) -> bool:
@@ -139,11 +140,11 @@ func _plan(slice:int,s,last:int,stride:int,count:int,outputs:Array) -> void:
 			# All candidate paths stay private. A farmer's reservation
 			# succeeds only after earlier workers have claimed their plots.
 			if v.wood>=2 and v.next_restock<=elapsed and not v.projects.has(home) and v.next_bids.get(home,0.0)<=elapsed:
-				var request:int=s._population.request(s,v,clan,at)
+				var request:int=s._population.request(s,v,clan,at,home)
 				if request and v.wood>=s.BUILD_COST[request]:
 					plans.append(Vector4i(index,WORK,home,field))
 					continue
-				plans.append(Vector4i(clan,PAUSE_BUILD,7 if request else 15,0))
+				plans.append(Vector4i(clan,PAUSE_BUILD,7 if request else 15,home))
 			if field>=0:
 				var ok:=_route(p,at,field,"farm",elevations,size)
 				plans.append(Vector4i(index,FIELD if ok else WORK,home,field))

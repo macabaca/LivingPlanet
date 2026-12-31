@@ -575,7 +575,7 @@ func command(key:String):
 			cam.navigate(G.at(at),14.)
 			hud.toast(sim.villages[sim.navy.ports[at].clan].name+"港  ·  F 航海志")
 		return
-	if key.begins_with("nation"):
+	if key.begins_with("nation") or key.begins_with("town"):
 		show_page(key)
 		return
 	if key.begins_with("village") or key.begins_with("hub"):
@@ -772,6 +772,11 @@ func inspect(m:Vector2):
 	if sim.navy.ports.has(target):
 		command("port%d"%target)
 		return
+	if target>=0 and cam.distance<=38. and sim.objects[target]>=3:
+		var hub:int=target if sim.objects[target]==7 else sim.urban.lots.get(target,-1)
+		if sim.urban.sites.has(hub):
+			show_page("town%d"%hub)
+			return
 	if borders and cam.distance>38. and target>=0 and sim.territory[target]>=0:
 		command("nation%d"%sim.territory[target])
 		return
