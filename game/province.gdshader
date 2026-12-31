@@ -1,0 +1,27 @@
+shader_type spatial;
+render_mode cull_disabled;
+uniform sampler2D states:source_color,filter_nearest,repeat_enable;
+uniform float weight;
+varying vec3 local;
+void vertex(){local=VERTEX;}
+void fragment(){
+	vec3 p=normalize(local);
+	vec2 tex=vec2(atan(p.x,p.z)/TAU,-asin(p.y)/PI)+.5;
+	vec2 dim=vec2(textureSize(states,0));
+	vec2 cell=tex*dim;
+	vec2 d=fract(cell)-.5;
+	vec2 uv=(floor(cell)+.5)/dim;
+	vec4 state=texture(states,uv);
+	vec3 paint=COLOR.rgb;
+	if(state.a>.01) {
+		vec4 edgeX=texture(states,uv+vec2(sign(d.x)/dim.x,0.));
+		vec4 edgeY=texture(states,uv+vec2(0.,sign(d.y)/dim.y));
+		float x=step(.03,length(edgeX-state))*abs(d.x);
+		float y=step(.03,length(edgeY-state))*abs(d.y);
+		float line=smoothstep(.41-weight*.17,.5,max(x,y));
+		vec3 ink=mix(paint,state.rgb*(.64+.44*paint.g),.10+.44*weight);
+		paint=mix(ink,state.rgb*1.17+vec3(.06),line);
+	}
+	ALBEDO=paint;
+	ROUGHNESS=.94;
+}

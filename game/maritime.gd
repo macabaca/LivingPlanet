@@ -1,0 +1,479 @@
+extends RefCounted
+## Ports occupy a shore tile. Routes contain only neighbouring water cells.
+var ports := {}
+var ships := []
+var stats := {"explore":0, "trade":0, "settle":0, "war":0}
+var _serial := 0
+var _plans := {}
+var _crew := {}
+var atlas := preload("res://seachart.gd").new()
+var _rev := -1
+var _clock := 0
+var _first_survey := {}
+var _resurvey := {}
+var crossings := {"explore":0,"settle":0,"trade":0,"war":0}
+
+func find_ship(id:int) -> Dictionary:
+	for ship in ships:
+		if ship.id == id: return ship
+	return {}
+
+func dump() -> Dictionary:
+	return {"ports":ports,"ships":ships,"stats":stats,"serial":_serial,"plans":_plans,"survey":atlas.work,"crossings":crossings,"first":_first_survey,"repeat":_resurvey}
+
+func restore(s,data:Dictionary):
+	if data.is_empty(): return
+	ports=data.ports
+	ships=data.ships
+	stats=data.stats
+	_serial=data.serial
+	_plans=data.plans
+	crossings=data.crossings
+	_first_survey=data.get("first",{})
+	_resurvey=data.get("repeat",{})
+	prepare(s)
+	atlas.resume(data.survey)
+	for p in s.people:
+		if p.get("aboard",0)>0 or p.job=="board": _crew[p.id]=p
+
+func strike(s,i:int):
+	if ports.has(i):
+		s.civil.record(s,[ports[i].clan],s.villages[ports[i].clan].name+"的港口遭雷击损毁")
+		ports.erase(i)
+
+func prepare(s):
+	atlas.index_map(s.elevation,s.SIZE)
+	_rev=s.terrain_rev
+
+func _note(s,k:int,msg:String,b:=-1):
+	s.civil.record(s,[k,b] if b>=0 and b!=k else [k],s.villages[k].name+msg)
+
+func _shore(s,hub:int,k:int) -> Vector2i:
+	var best:=Vector2i(-1,-1)
+	var score:=-10000
+	var q:=[hub]
+	var visited:={hub:true}
+	var head:=0
+	while head<q.size() and head<680:
+		var cell:int=q[head]
+		head+=1
+		if s.territory[cell]>=0 and s.territory[cell]!=k:continue
+		var coast:bool=not ports.has(cell) and s.elevation[cell]<=3 and s.objects[cell]<2 and not s._reserved.has(cell) and not s.is_river(cell)
+		for i in s._neighbors(cell):
+			if s.elevation[i]>0:
+				if not visited.has(i) and s._edge(cell,i) and s._distance_sq(hub,i)<=256:
+					visited[i]=true
+					q.append(i)
+			elif coast:
+				# Prefer open ocean to a pond or a narrow river mouth.
+				var space:=0
+				for dx in range(-2,3):
+					for dz in range(-2,3):
+						var j:int=s._offset(i,dx,dz)
+						if j>=0 and s.elevation[j]<=0: space+=1
+				if space<10:continue
+				var value:int=space*4-2*s.elevation[cell]-s._distance_sq(hub,cell)
+				if value>score:
+					best=Vector2i(cell,i)
+					score=value
+		if score>35 and head>100:break
+	return best
+
+func _shipyards(s,k:int,v:Dictionary):
+	if v.towns==0 or v.pop<5 or "造船" not in v.techs:return
+	var plan:Dictionary=_plans.get(k,{"next":0,"cursor":0,"sites":{}})
+	_plans[k]=plan
+	if plan.next>s.elapsed:return
+	plan.next=s.elapsed+14
+	var used:={}
+	for i in plan.sites.keys():
+		if not ports.has(i) or ports[i].clan!=k:
+			plan.sites.erase(i)
+		else:used[ports[i].hub]=true
+	if used.size()>=mini(3,1+v.pop/30) or v.wood<5:return
+	var hub:int=v.hubs[plan.cursor%v.towns]
+	plan.cursor+=1
+	if used.has(hub):return
+	for i in plan.sites:
+		if s._distance_sq(hub,i)<256:return
+	var choice:=_shore(s,hub,k)
+	if choice.x<0:
+		plan.next=s.elapsed+38
+		return
+	var at:=choice.x
+	v.wood-=5
+	s._set_object(at,0)
+	ports[at]={"water":choice.y,"clan":k,"hub":hub,"built":1+floori(s.elapsed/60.),
+		"next":s.elapsed+5.,"renew":0.,"reach":0,"chart":{},"known":{},"turn":0,
+		"berth":0,"hulls":0,"ready":0.,"active":0}
+	plan.sites[at]=true
+	_note(s,k,"建成海港，开始造船")
+
+func _port_ok(s,at:int,p:Dictionary)->bool:
+	if not s._dry(at) or s._dry(p.water) or s.objects[at]>1:return false
+	if s.objects[p.hub]!=7:
+		if s.villages[p.clan].towns==0:return false
+		var other:int=s._nearest(p.clan,at)
+		if s._distance_sq(other,at)>324 or atlas.land[other]!=atlas.land[at]:return false
+		p.hub=other
+	var owner:int=s.owners[p.hub]
+	if owner<0 or s.villages[owner].pop==0:return false
+	if owner!=p.clan:
+		p.clan=owner
+		p.active=0
+		p.next=s.elapsed+4.
+		if not _plans.has(owner):_plans[owner]={"next":0,"cursor":0,"sites":{}}
+		_plans[owner].sites[at]=true
+	return true
+
+func _range(s,v:Dictionary)->int:
+	return clampi(s.SIZE/4,78,170) if "远洋" in v.techs else (48 if "航海" in v.techs else 23)
+
+func refresh_map(s):
+	if _rev==s.terrain_rev:return
+	prepare(s)
+	atlas.work={}
+	_first_survey.clear()
+	_resurvey.clear()
+	for p in ports.values():
+		p.chart.clear()
+		p.reach=0
+		p.renew=0
+
+func tick(s):
+	if s.villages.is_empty() and ships.is_empty():return
+	_clock=s._ticks
+	if _clock%10==0 and _rev!=s.terrain_rev and (not ports.is_empty() or s.elapsed>18):
+		refresh_map(s)
+	if _rev==s.terrain_rev:
+		# Distribute coast selection and orders amongst simulation steps.
+		for k in range(_clock%80,s.villages.size(),80):
+			if s.villages[k].pop>0:_shipyards(s,k,s.villages[k])
+		for at in ports.keys():
+			if at%10!=_clock%10:continue
+			var p:Dictionary=ports[at]
+			if not _port_ok(s,at,p):
+				ports.erase(at)
+				continue
+			var v:Dictionary=s.villages[p.clan]
+			var reach:=_range(s,v)
+			if p.ready>0 and s.elapsed>=p.ready:
+				p.hulls+=1
+				p.ready=0.
+				if not p.berth:
+					p.berth=1
+					_note(s,p.clan,"首船下水")
+			if p.hulls+p.active==0 and p.ready==0 and v.wood>=3:
+				v.wood-=3
+				p.ready=s.elapsed+5.
+			if s.elapsed>=p.next and p.hulls>0 and p.active==0 and not p.chart.is_empty():
+				_orders(s,at,p,v,reach)
+			if atlas.work.get("home",-1)!=at and (p.reach<reach or p.renew<=s.elapsed):
+				if p.reach==0:_first_survey[at]=true
+				else:_resurvey[at]=true
+		# Give each new port a short local chart before extending existing
+		# charts. Ordered queues keep busy harbours from starving remote ones.
+		while atlas.work.is_empty() and (not _first_survey.is_empty() or not _resurvey.is_empty()):
+			var first:=not _first_survey.is_empty()
+			var pending:=_first_survey if first else _resurvey
+			var at:int=pending.keys().front()
+			pending.erase(at)
+			if not ports.has(at):continue
+			var p:Dictionary=ports[at]
+			if s._dry(p.water):continue
+			var reach:=_range(s,s.villages[p.clan])
+			atlas.start(at,p.water,mini(32,reach) if first else reach)
+		if not atlas.work.is_empty():
+			if not ports.has(atlas.work.home):atlas.work={}
+			elif atlas.advance(s,ports,1400):atlas.finish(s,ports)
+	for n in range(ships.size()-1,-1,-1):
+		if not _sail(s,ships[n]):
+			ships.remove_at(n)
+
+func _orders(s,at:int,p:Dictionary,v:Dictionary,reach:int):
+	p.next=s.elapsed+6.
+	if v.pop<4 or v.food<3:return
+	var best:=-INF
+	var dest:=-1
+	var mode:=""
+	var enemy:=-1
+	var can_expand:bool="航海" in v.techs and v.pop>=13 and v.food>=10 and v.wood>=4 and v.towns<8
+	for cell in p.chart:
+		var path:PackedInt32Array=p.chart[cell]
+		if path.size()>reach+1 or not s._dry(cell) or path.is_empty() or path[0]!=p.water:continue
+		var foreign:bool=ports.has(cell)
+		var b:int=ports[cell].clan if foreign else -1
+		if b==p.clan or (foreign and (ports[cell].water!=path[-1] or s.villages[b].pop<1)):continue
+		var overseas:bool=atlas.land[at]!=atlas.land[cell]
+		var cost:float=path.size()*.13
+		var score:float=(19 if overseas else 0)-cost+s._rng.randf()*18.
+		var action:="explore"
+		var known:bool=p.known.has(cell) and p.known[cell]==b
+		if foreign:
+			var other:Dictionary=s.villages[b]
+			if b in v.wars and v.war_target==ports[cell].hub and v.pop>=9 and "航海" in v.techs:
+				action="war"
+				score+=140
+			elif not known:
+				score+=45
+			elif "航海" in v.techs:
+				var hostile:=.09
+				if v.leader_trait=="好战":hostile+=.32
+				if v.government=="世袭王国":hostile+=.12
+				if v.faith!=other.faith:hostile+=.09
+				if v.leader_trait=="仁善" or v.government=="商人共和":hostile*=.25
+				if v.pop>=12 and v.wars.is_empty() and other.wars.is_empty() and b not in v.allies and s.elapsed>=maxf(v.peace_until,other.peace_until) and s._rng.randf()<hostile:
+					action="war"
+					score+=65
+				elif b not in v.wars and "商路" in v.techs and (v.food>=8 or v.wood>=5):
+					action="trade"
+					score+=56 if p.turn%3!=1 else 28
+				else:continue
+			else:continue
+		elif s.territory[cell]>=0 or s.objects[cell]>1 or not s._arable(cell):
+			continue
+		elif not known:
+			score+=26 if p.turn%4==0 else 8
+			if not overseas and s._distance_sq(at,cell)<150:continue
+		elif can_expand and overseas and s._site(cell,7):
+			score+=70 if p.turn%3==1 else 35
+			action="settle"
+		else:continue
+		if score>best:
+			dest=cell
+			mode=action
+			enemy=b
+			best=score
+	if dest>=0:_launch(s,at,p,v,dest,mode,enemy)
+
+func _launch(s,at:int,p:Dictionary,v:Dictionary,dest:int,kind:String,b:int):
+	var crew:=[]
+	var count:=1
+	if kind=="settle":count=5
+	if kind=="war":count=clampi(int(v.pop/4),3,7)
+	var cohort:Dictionary=s.members[p.clan]
+	var tries:=0
+	for id in cohort:
+		var actor:Dictionary=cohort[id]
+		if actor.get("aboard",0)>0 or actor.job in ["board","soldier"] or actor.wet or actor.cargo or actor.build or actor.id==v.leader_id:continue
+		if s._distance_sq(at,s._cell(actor))>380:continue
+		s._cancel(actor)
+		tries+=1
+		if s._path(actor,"board",at):
+			crew.append(id)
+			_crew[id]=actor
+		if crew.size()>=count or tries>=count+4:break
+	if crew.size()<(4 if kind=="settle" else (3 if kind=="war" else 1)):
+		for id in crew:
+			s._cancel(_crew[id])
+			_crew.erase(id)
+		return
+	p.hulls-=1
+	p.active+=1
+	p.turn+=1
+	_serial+=1
+	var path:PackedInt32Array=p.chart[dest]
+	var ship:={"id":_serial,"clan":p.clan,"home":at,"target":dest,"other":b,
+		"passengers":crew,"kind":kind,"returning":false,"amount":0,"goods":"",
+		"x":float(p.water%s.SIZE),"z":floorf(float(p.water)/s.SIZE),
+		"dx":0.,"dz":1.,"path":path,"leg":0,"progress":0.,
+		"boarding":true,"wait":s.elapsed+16.,"overseas":atlas.land[at]!=atlas.land[dest],
+		"hold":0.,"speed":3.7 if "远洋" in v.techs else 2.75}
+	ships.append(ship)
+	_face(s,ship,path[0],path[1])
+
+func _check_manifest(s,ship:Dictionary)->bool:
+	var ready:=true
+	for j in range(ship.passengers.size()-1,-1,-1):
+		var id:int=ship.passengers[j]
+		var p:Dictionary=_crew.get(id,{})
+		if p.is_empty() or p.clan!=ship.clan or not s.members[ship.clan].has(id) or (ship.boarding and p.job!="board"):
+			if not p.is_empty():p.aboard=0
+			ship.passengers.remove_at(j)
+			_crew.erase(id)
+		elif ship.boarding and (s._cell(p)!=ship.home or not p.route.is_empty()): ready=false
+	return ready
+
+func _close(s,ship:Dictionary,returned:bool)->bool:
+	var v:Dictionary=s.villages[ship.clan]
+	if ports.has(ship.home) and ports[ship.home].clan==ship.clan:
+		var port:Dictionary=ports[ship.home]
+		port.active=maxi(0,port.active-1)
+		port.next=s.elapsed+6.
+		if returned:
+			port.hulls=1
+			if ship.amount>0 and v.pop>0:
+				if ship.goods=="粮食":v.food+=ship.amount
+				elif ship.goods=="木材":v.wood+=ship.amount
+	for id in ship.passengers:
+		var p:Dictionary=_crew[id]
+		if not ship.boarding:
+			if returned:
+				p.x=float(ship.home%s.SIZE)
+				p.z=floorf(float(ship.home)/s.SIZE)
+			else:
+				p.x=ship.x
+				p.z=ship.z
+		p.aboard=0
+		s._cancel(p)
+		_crew.erase(id)
+	ship.passengers.clear()
+	return false
+
+func _depart(s,ship:Dictionary,v:Dictionary)->bool:
+	var k:int=ship.clan
+	var b:int=ship.other
+	if ship.kind=="settle":
+		if ship.passengers.size()<4 or v.food<6 or v.wood<4:return false
+		v.food-=6
+		v.wood-=4
+		ship.goods="粮食"
+		ship.amount=6
+	elif ship.kind=="trade":
+		if s.villages[b].pop==0 or b in v.wars:return false
+		if v.food>=8 and (s.villages[b].wood>=3 or v.wood<6):
+			v.food-=6
+			ship.goods="粮食"
+			ship.amount=6
+		elif v.wood>=5:
+			v.wood-=3
+			ship.goods="木材"
+			ship.amount=3
+		else:return false
+	elif ship.kind=="war":
+		if ship.passengers.size()<3 or b<0 or not ports.has(ship.target) or ports[ship.target].clan!=b:return false
+		var foe:Dictionary=s.villages[b]
+		if foe.pop<=0 or b in v.allies:return false
+		if b not in v.wars:
+			if not v.wars.is_empty() or not foe.wars.is_empty() or s.elapsed<maxf(v.peace_until,foe.peace_until):return false
+			s.civil._relationship(s,k,b,"partners",false)
+			s.civil._relationship(s,k,b,"wars",true)
+			v.war_target=ports[ship.target].hub
+			foe.war_target=ports[ship.home].hub
+			v.war_score=0
+			foe.war_score=0
+			v.war_start=s.elapsed+ship.path.size()/ship.speed
+			foe.war_start=v.war_start
+			_note(s,k,"派舰远征"+foe.name,b)
+	for id in ship.passengers:
+		var p:Dictionary=_crew[id]
+		s._cancel(p)
+		p.aboard=ship.id
+		p.job="sail"
+	ship.boarding=false
+	return true
+
+func _land(s,ship:Dictionary,hub:int):
+	for id in ship.passengers:
+		var p:Dictionary=_crew[id]
+		p.x=float(ship.target%s.SIZE)
+		p.z=floorf(float(ship.target)/s.SIZE)
+		p.aboard=0
+		s._cancel(p)
+		if hub>=0:s._path(p,"soldier",hub)
+		_crew.erase(id)
+	ship.passengers.clear()
+
+func _credit(ship:Dictionary):
+	stats[ship.kind]+=1
+	if ship.overseas:crossings[ship.kind]+=1
+
+func _arrive(s,ship:Dictionary,v:Dictionary):
+	var cell:int=ship.target
+	var k:int=ship.clan
+	var b:int=ship.other
+	if not s._dry(cell) or v.pop<=0:return
+	if b>=0 and (not ports.has(cell) or ports[cell].clan!=b or s.villages[b].pop<=0):return
+	var other:Dictionary=s.villages[b] if b>=0 else {}
+	match ship.kind:
+		"explore":
+			if ports.has(ship.home) and ports[ship.home].clan==k:ports[ship.home].known[cell]=b
+			_credit(ship)
+			v.progress=mini(100,v.progress+4)
+			var spot:="海外陆地" if ship.overseas else "新海岸"
+			if b>=0:
+				_note(s,k,"探索船抵达"+other.name+"港",b)
+			else:_note(s,k,"发现%s（%d, %d）"%[spot,cell%s.SIZE,cell/s.SIZE])
+		"trade":
+			if b in v.wars:return
+			var grain:bool=ship.goods=="粮食"
+			if grain and other.wood>=3:
+				other.wood-=3
+				other.food+=ship.amount
+				ship.goods="木材"
+				ship.amount=3
+			elif not grain and other.food>=6:
+				other.food-=6
+				other.wood+=ship.amount
+				ship.goods="粮食"
+				ship.amount=6
+			else:return
+			_credit(ship)
+			s.civil._relationship(s,k,b,"partners",true)
+			if v.faith==other.faith and b not in v.allies and s._rng.randf()<.24:
+				s.civil._relationship(s,k,b,"allies",true)
+				_note(s,k,"与"+other.name+"缔结海上同盟",b)
+			else:_note(s,k,"与"+other.name+"完成海上贸易",b)
+			if other.techs.size()>v.techs.size():v.progress=mini(100,v.progress+6)
+		"settle":
+			if ship.passengers.size()<4 or atlas.land[cell]==atlas.land[ship.home] or s.territory[cell]>=0 or not s._site(cell,7):return
+			var count:int=ship.passengers.size()
+			s._set_object(cell,7,k)
+			_land(s,ship,-1)
+			_credit(ship)
+			ship.amount=0
+			ship.goods=""
+			_note(s,k,"%d 名移民在海外建立聚落"%count)
+		"war":
+			if b not in v.wars or v.war_target not in other.hubs or ship.passengers.is_empty():return
+			var count:int=ship.passengers.size()
+			_land(s,ship,v.war_target)
+			_credit(ship)
+			_note(s,k,"%d 名士兵在%s登陆"%[count,other.name],b)
+
+func _sail(s,ship:Dictionary)->bool:
+	var k:int=ship.clan
+	var v:Dictionary=s.villages[k]
+	var ready:=_check_manifest(s,ship)
+	var home_ok:bool=ports.has(ship.home) and ports[ship.home].clan==k and s._dry(ship.home)
+	if not home_ok or v.pop==0:return _close(s,ship,false)
+	if ship.boarding:
+		if not ready and s.elapsed<ship.wait:return true
+		if not ready or ship.passengers.is_empty() or not _depart(s,ship,v):return _close(s,ship,true)
+	if not ship.returning and ship.passengers.is_empty():return _close(s,ship,false)
+	if ship.hold>s.elapsed:return true
+	var path:PackedInt32Array=ship.path
+	var dir:=-1 if ship.returning else 1
+	var next:int=ship.leg+dir
+	if next<0:return _close(s,ship,true)
+	if next>=path.size():
+		_arrive(s,ship,v)
+		ship.returning=true
+		ship.hold=s.elapsed+1.75
+		return true
+	var a:=path[ship.leg]
+	var b:=path[next]
+	# Re-check each step. A new land bridge can interrupt an existing course.
+	if s.elevation[a]>0 or s.elevation[b]>0:
+		if ship.returning or s.elevation[a]>0:return _close(s,ship,false)
+		ship.returning=true
+		ship.progress=0.
+		return true
+	_face(s,ship,a,b)
+	ship.progress=minf(1.,ship.progress+.1*ship.speed)
+	ship.x=fposmod(a%s.SIZE+ship.dx*ship.progress,s.SIZE)
+	ship.z=floorf(float(a)/s.SIZE)+ship.dz*ship.progress
+	for id in ship.passengers:
+		var p:Dictionary=_crew[id]
+		p.x=ship.x
+		p.z=ship.z
+	if ship.progress>=1.:
+		ship.leg=next
+		ship.progress=0.
+	return true
+
+
+func _face(s,ship:Dictionary,a:int,b:int):
+	ship.dx=float(posmod(b%s.SIZE-a%s.SIZE+1,s.SIZE)-1)
+	ship.dz=float(b/s.SIZE-a/s.SIZE)
+

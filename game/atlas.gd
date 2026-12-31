@@ -1,0 +1,293 @@
+extends Control
+const G=preload("res://globe.gd")
+const Crest=preload("res://ui/insignia.gd")
+const TREATY=Color("56efdf")
+const TRADE=Color("ffcf6c")
+const CONFLICT=Color("ff684f")
+var used=[]
+var settling=""
+var readiness=0.
+const CREAM=Color("fff6de")
+const INK=Color("092e41ef")
+var game
+var markers=[]
+var nations=[]
+var next_rank=0.
+var ranked_world=null
+const VOYAGE={"explore":Color("74eeda"),"trade":TRADE,"settle":Color("b6ec6c"),"war":CONFLICT}
+var effects=[]
+var style=StyleBoxFlat.new()
+var tracking=""
+var tracked_pos=Vector3.ZERO
+var hover=-1
+var clock=0.
+
+func _ready():
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter=Control.MOUSE_FILTER_IGNORE
+	style.bg_color=INK
+	style.set_corner_radius_all(12)
+	style.border_color=Color("a0e1db91")
+	style.set_border_width_all(1)
+	style.shadow_color=Color("01152776")
+	style.shadow_size=5
+	style.shadow_offset=Vector2(0,2)
+
+func ground(i:int)->Vector3:
+	return G.world(i,maxf(.11,game.sim.elevation[i]*G.STEP)+.04)
+
+func feedback(cell:int,action:String):
+	effects.append([ground(cell),action,clock,game.radius])
+
+func update_overlay(dt:float):
+	clock+=dt
+	while effects.size()>0 and clock-effects.front()[2]>1.2: effects.pop_front()
+	queue_redraw()
+
+func marker_at(p:Vector2)->int:
+	for rec in markers:
+		if rec[0].has_point(p): return rec[1]
+	return -1
+
+func _front(p:Vector3)->bool:
+	return p.dot(game.cam.global_position-p)>2.
+
+func _tag(title:String,where:Vector2,accent:Color,fs:int)->Rect2:
+	var font=game.hud.bold
+	var w:float=font.get_string_size(title,HORIZONTAL_ALIGNMENT_LEFT,-1,fs).x
+	var rect=Rect2((where-Vector2(19.+w*.5,35.)).round(),Vector2(w+38.,32.))
+	draw_style_box(style,rect)
+	draw_circle(rect.position+Vector2(14,16),4.,accent,true,-1,true)
+	draw_string(font,rect.position+Vector2(25,16+fs*.36),title,HORIZONTAL_ALIGNMENT_LEFT,-1,fs,CREAM)
+	return rect
+
+func _draw():
+	if not game or not game.sim: return
+	var sim=game.sim
+	var cam=game.cam
+	markers.clear()
+	if cam.distance>=31. and game.tool=="inspect" and game.follow_id==0:
+		used.clear()
+		if clock>=next_rank or ranked_world!=sim or (nations.is_empty() and game.hud.state_count>0):
+			ranked_world=sim
+			next_rank=clock+.5
+			nations.clear()
+			for k in sim.villages.size():
+				if sim.villages[k].pop>0:nations.append(k)
+			nations.sort_custom(func(a,b):return sim.villages[a].pop>sim.villages[b].pop)
+		if game.routes:
+			_links(sim,cam)
+			_sea_traffic(sim,cam)
+		if game.borders: _labels(sim,cam)
+		_free_people(sim,cam)
+	if game.follow_id<game.SHIP_ID and game.routes:
+		var boat=sim.navy.find_ship(game.SHIP_ID-game.follow_id)
+		if not boat.is_empty():_course(boat,cam)
+	if tracking!="" and _front(tracked_pos):
+		var p:Vector2=cam.unproject_position(tracked_pos)
+		var ship_view:bool=game.follow_id<game.SHIP_ID
+		var clearance=clampf(1120./cam.distance,37.,126.) if ship_view else 17.
+		var above=clearance+32.
+		if ship_view:
+			for n in 4:
+				draw_arc(p,clearance,PI*.5*n+.43,PI*.5*n+1.14,14,Color("fff0a5c0"),2.,true)
+		else: draw_arc(p,17.,0.,TAU,30,Color("fff0a5"),2.,true)
+		draw_line(p-Vector2(0,clearance),p-Vector2(0,above),CREAM,1.6,true)
+		if settling=="":
+			_tag(tracking,p-Vector2(0,48),Color("ffbf42"),17)
+		else:
+			var w=maxf(314.,game.hud.bold.get_string_size(tracking,HORIZONTAL_ALIGNMENT_LEFT,-1,17).x+48.)
+			var rect=Rect2(Vector2(clampf(p.x-w*.5,10.,size.x-w-10.),clampf(p.y-above-82.,90.,size.y-218.)),Vector2(w,82))
+			draw_style_box(style,rect)
+			draw_string(game.hud.bold,rect.position+Vector2(16,27),tracking,HORIZONTAL_ALIGNMENT_LEFT,-1,17,CREAM)
+			draw_string(game.hud.normal,rect.position+Vector2(16,53),settling,HORIZONTAL_ALIGNMENT_LEFT,-1,15,Color("b1e4da"))
+			for j in 5:
+				var slot=(w-27.)*.2
+				var lit=roundi(readiness*5.)>j
+				draw_rect(Rect2(rect.position+Vector2(16+j*slot,65),Vector2(slot-5.,5)),Color("ffcb6a") if lit else Color("3c6d79"))
+	if hover>=0 and game.tool!="inspect" and game.drag_button==0:
+		var center=G.at(hover)
+		var radius=0 if game.tool=="people" else game.radius
+		var tone=Color("ff8467") if game.tool in ["bolt","lower"] else Color("fff3b3")
+		for dz in range(-radius,radius+1):
+			for dx in range(-radius,radius+1):
+				if dx*dx+dz*dz>radius*radius: continue
+				var z=center.y+dz
+				if z<0 or z>=G.H: continue
+				var x=posmod(int(center.x+dx),G.W)
+				var y=ground(x+int(z)*G.W).length()
+				var corners=PackedVector2Array()
+				for corner in [Vector2(-.5,-.5),Vector2(.5,-.5),Vector2(.5,.5),Vector2(-.5,.5)]:
+					corners.append(cam.unproject_position(G.normal(x+corner.x,z+corner.y)*y))
+				if absf((corners[1]-corners[0]).cross(corners[2]-corners[0]))<.001: continue
+				draw_colored_polygon(corners,Color(tone,.24))
+				corners.append(corners[0])
+				draw_polyline(corners,tone,1.4,true)
+	for fx in effects:
+		if not _front(fx[0]): continue
+		var center:Vector2=cam.unproject_position(fx[0])
+		var age:float=clock-fx[2]
+		var rad=clampf((fx[3]+.48)*size.y/(game.cam.distance*.7),12.,210.)
+		if fx[1]=="rain":
+			for j in 39:
+				var offset=Vector2(sin(j*12.7)*rad,(fmod(age*2.5+.37*j,1.)-1.)*rad*1.75+sin(j*34.)*rad*.5)
+				draw_line(center+offset,center+offset+Vector2(-3,10),Color(.46,.91,1.,1.-age*.8),2.,true)
+		elif fx[1]=="bolt" and age<.34:
+			var h=clampf(rad*2.,70.,270.)
+			var points=PackedVector2Array([center,center+Vector2(.12,-.44)*h,center+Vector2(-.08,-.39)*h,center+Vector2(.09,-1.)*h])
+			draw_polyline(points,Color("ffe88c8f"),12.,true)
+			draw_polyline(points,Color.WHITE,4.,true)
+		if age<.53: draw_arc(center,rad*(.55+age),0.,TAU,48,Color(CREAM,1.-age/.53),2.,true)
+
+func _labels(sim,cam):
+	for k in nations:
+		if k>=sim.villages.size(): continue
+		var v:Dictionary=sim.villages[k]
+		if v.pop<=0 or v.center<0: continue
+		var base=ground(v.center)
+		if not _front(base): continue
+		var origin:Vector2=cam.unproject_position(base)
+		if not Rect2(4,4,size.x-8,size.y-8).has_point(origin): continue
+		var tint:Color=v.color
+		if used.size()>=22:
+			draw_circle(origin,4.,INK,true,-1,true)
+			draw_circle(origin,2.7,tint,true,-1,true)
+			markers.append([Rect2(origin-Vector2(5,5),Vector2(10,10)),k])
+			continue
+		var value="%s  %s"%[v.name,str(v.pop)]
+		var font=game.hud.bold
+		var width:float=font.get_string_size(value,HORIZONTAL_ALIGNMENT_LEFT,-1,16).x+47.
+		var box=Rect2()
+		for offset in [Vector2(0,-47),Vector2(12,42),Vector2(65,-20),Vector2(-65,19),Vector2(-42,-75),Vector2(44,73)]:
+			var trial=Rect2((origin+offset-Vector2(width*.5,17)).round(),Vector2(width,34))
+			if not _overlap(trial):
+				box=trial
+				break
+		if box.size!=Vector2.ZERO:
+			draw_line(origin,box.get_center(),Color("082536cc"),3.,true)
+			draw_line(origin,box.get_center(),tint,1.8,true)
+			draw_style_box(style,box)
+			Crest.paint(self,k,tint,box.position+Vector2(18,17),23.)
+			draw_string(font,box.position+Vector2(33,23),value,HORIZONTAL_ALIGNMENT_LEFT,-1,16,CREAM)
+			if not v.wars.is_empty():
+				draw_circle(box.end-Vector2(4,30),6.,INK,true,-1,true)
+				draw_circle(box.end-Vector2(4,30),4.,CONFLICT,true,-1,true)
+			used.append(box.grow(3.))
+			markers.append([box,k])
+		draw_circle(origin,6.,INK,true,-1,true)
+		draw_circle(origin,4.,tint,true,-1,true)
+		markers.append([Rect2(origin-Vector2(7,7),Vector2(14,14)),k])
+		for hub in v.hubs:
+			if hub==v.center: continue
+			var p=ground(hub)
+			if not _front(p): continue
+			var screen:Vector2=cam.unproject_position(p)
+			draw_circle(screen,3.6,INK,true,-1,true)
+			draw_circle(screen,2.5,tint,true,-1,true)
+
+func _overlap(box:Rect2)->bool:
+	if box.position.y<92 or box.end.y>size.y-127 or box.position.x<10 or box.end.x>size.x-10: return true
+	if box.position.x<340 and box.position.y<440: return true
+	for other in used:
+		if box.intersects(other): return true
+	return false
+
+func _free_people(sim,cam):
+	# Dots show individual travellers. No inferred borders or labels until settlement.
+	if game.hud.free_people==0:return
+	var seen={}
+	for group in sim._nomads:
+		for p in group.values():
+			var point:Vector3=game.actor_pos(p)
+			if not _front(point): continue
+			var a:Vector2=cam.unproject_position(point)
+			if not Rect2(Vector2.ZERO,size).has_point(a): continue
+			var cluster=Vector2i(a*.15)
+			if seen.has(cluster):continue
+			seen[cluster]=true
+			draw_circle(a,3.7,Color("0a3847e0"),true,-1,true)
+			draw_circle(a,2.35,Color("ffe697"),true,-1,true)
+
+func _course(ship:Dictionary,cam):
+	var path:PackedInt32Array=ship.path
+	var tint:Color=VOYAGE[ship.kind]
+	var prev=Vector2.INF
+	for i in path.size():
+		var world=G.world(path[i],G.SEA+.14)
+		if not _front(world) or cam.is_position_behind(world):
+			prev=Vector2.INF
+			continue
+		var pixel=cam.unproject_position(world)
+		if prev.is_finite() and absf(i-ship.leg)>1.:
+			var passed=(i<=ship.leg) != ship.returning
+			var color=Color(tint,.26 if passed else .9)
+			draw_line(prev,pixel,Color(INK,.55),3.,true)
+			draw_line(prev,pixel,color,1.5,true)
+			if i%2==1:draw_circle(pixel,2.8,color,true,-1,true)
+		prev=pixel
+
+func _sea_traffic(sim,cam):
+	if cam.distance>240.:return
+	var bounds=Rect2(Vector2.ZERO,size)
+	for ship in sim.navy.ships:
+		var point:Vector3=game.ship_pos(ship)
+		if not _front(point) or cam.is_position_behind(point):continue
+		var at:Vector2=cam.unproject_position(point)
+		if not bounds.has_point(at):continue
+		var dir:Vector2=cam.unproject_position(G.wrap(Vector3(ship.x+ship.dx,.76,ship.z+ship.dz)))-at
+		dir=dir.normalized()
+		if dir.is_zero_approx():continue
+		var beam=dir.orthogonal()*4.
+		var nose=at+dir*6.
+		var stern=at-dir*5.
+		draw_circle(at,7.,INK,true,-1,true)
+		draw_colored_polygon(PackedVector2Array([nose,stern-beam,at-dir*2.,stern+beam]),VOYAGE[ship.kind])
+
+func _links(sim,cam):
+	var shown={}
+	var lines=0
+	for k in nations:
+		if lines>=26:break
+		if k>=sim.villages.size(): continue
+		var v=sim.villages[k]
+		if v.pop<=0 or v.center<0: continue
+		for group in ["wars","allies","partners"]:
+			for other in v[group]:
+				if other<0 or other>=sim.villages.size(): continue
+				var code=Vector2i(mini(k,other),maxi(k,other))
+				if shown.has(code): continue
+				shown[code]=true
+				var dest=sim.villages[other]
+				if dest.pop<=0 or dest.center<0: continue
+				var start=ground(v.center)
+				var end=ground(dest.center)
+				if not _front(start) or not _front(end): continue
+				if cam.is_position_behind(start) or cam.is_position_behind(end):continue
+				var rect=Rect2(Vector2.ZERO,size).grow(16.)
+				if not rect.has_point(cam.unproject_position(start)) and not rect.has_point(cam.unproject_position(end)):continue
+				lines+=1
+				var line=PackedVector2Array()
+				var a=start.normalized()
+				var b=end.normalized()
+				var lift=clampf(start.distance_to(end)*.13,1.2,8.)
+				for j in 17:
+					var t=j/16.
+					var path=a.slerp(b,t)*(lerpf(start.length(),end.length(),t)+sin(PI*t)*lift)
+					line.append(cam.unproject_position(path))
+				var color=TREATY if group=="allies" else (CONFLICT if group=="wars" else TRADE)
+				draw_polyline(line,Color("082a3b91"),4.5,true)
+				if group=="partners":
+					for j in range(0,16,2): draw_line(line[j],line[j+1],color,2.,true)
+				else:
+					draw_polyline(line,color,2.5,true)
+				var tick=fmod(sim.elapsed*.36+other*.05,1.)*16.
+				var tip=line[int(tick)].lerp(line[int(tick)+1],tick-int(tick))
+				draw_circle(tip,4.0,INK,true,-1,true)
+				draw_circle(tip,2.7,color,true,-1,true)
+				if group=="wars":
+					var cross=line[8]
+					draw_circle(cross,11.,Color("a63730"),true,-1,true)
+					for signum in [-1,1]:
+						var dir=Vector2(signum*5.,5.)
+						draw_line(cross-dir,cross+dir,CREAM,2.5,true)
+
