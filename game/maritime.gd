@@ -74,7 +74,7 @@ func _reserved(k:int) -> Dictionary:
 
 func _free_coast(s,cell:int,colonies:Array) -> bool:
 	for target in colonies:
-		if s._distance_sq(cell,target)<90:return false
+		if s._distance_sq(cell,target)<s.urban.pitch*s.urban.pitch:return false
 	return true
 
 func _can_settle(s,k:int,pending:int) -> bool:
@@ -678,6 +678,8 @@ func _arrive(s,ship:Dictionary,v:Dictionary):
 				ship.amount=6
 			else:return
 			_credit(ship)
+			s.urban.commerce(ports[ship.home].hub)
+			s.urban.commerce(ports[cell].hub)
 			s.civil._relationship(s,k,b,"partners",true)
 			if v.faith==other.faith and b not in v.allies and s._rng.randf()<.24:
 				s.civil._relationship(s,k,b,"allies",true)

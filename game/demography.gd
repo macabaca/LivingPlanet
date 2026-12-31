@@ -2,6 +2,7 @@ extends RefCounted
 ## A country can own less land than the sum of its towns' catchments.
 ## Count only the winner of each disputed cell. We store the old weight
 ## because a terrain edit can change soil without moving the border.
+var spacing:=10
 var areas := {}
 var soil := {}
 var weighted := {}
@@ -27,21 +28,23 @@ func transfer(s, i:int, old:int, current:int) -> void:
 
 func prepare(v:Dictionary) -> void:
 	# merge leaves counters from newer saves intact.
-	v.merge({"deliveries":0,"harvest":0.0,"farm_rate":0,"projects":{},"next_bids":{},
+	v.merge({"extra_beds":0,"extra_stock":0,"extra_fields":0,"deliveries":0,"harvest":0.0,"farm_rate":0,"projects":{},"next_bids":{},
 		"growth":0,"next_parent":0,"forester":0,"pending_units":{},"storage":48,
 		"stress":0,"losses":0,"pressure_debt":0.0})
 
 func housing(v:Dictionary) -> int:
-	return v.towns*6+v.houses*(5 if "木工" in v.techs else 4)
+	return v.get("extra_beds",0)+v.towns*6+v.houses*(5 if "木工" in v.techs else 4)
 
 func _building_slots(k:int,land:int) -> int:
 	# Reserve open ground for paths, firewood, grazing and fallow land.
 	return mini(floori(areas.get(k,0)*0.55),floori(land*0.75))
 
 func _town_slots(v:Dictionary,land:int) -> int:
-	# At least six citizens per centre. Permit a crowded home island to
-	# settle one new district if an independent site can support it.
-	if v.pop<=0: return 0
+	# A frontier needs a surplus of households and productive hinterland.
+	if v.pop<=0:return 0
+	if spacing>=20:
+		if land<65 and v.pop>=28:return 2
+		return 1+mini(v.pop/90,land/75)
 	return maxi(1,mini(floori(v.pop/6.0),1+floori(land/6.0)))
 
 func supply_for(v:Dictionary)->int:
@@ -143,7 +146,7 @@ func consume(s,k:int,v:Dictionary) -> int:
 		v.hunger+=1
 		if v.hunger==3: s._log_event(v.name+"缺粮，等待收成")
 	elif v.food>0: v.hunger=0
-	v.storage=48+v.towns*16+v.barns*60
+	v.storage=48+v.towns*16+v.barns*60+v.get("extra_stock",0)
 	v.food=clampi(v.food-needed,0,v.storage)
 	var limit:=support(k,v)
 	_pressure(s,k,v,v.hunger>=13,v.pop-limit)
@@ -166,7 +169,7 @@ func births(s,k:int,v:Dictionary,limit:int=-1) -> void:
 	var first:={}
 	var budget:=mini(floori(v.birth/8.0),limit-v.pop)
 	budget=mini(budget,s.population_limit-s.people.size())
-	for n in parents.size():
+	for n in mini(parents.size(),32+budget*6):
 		if budget<=0 or v.food<8: break
 		var p:Dictionary=parents[v.next_parent%parents.size()]
 		v.next_parent=(v.next_parent+1)%parents.size()
@@ -174,19 +177,24 @@ func births(s,k:int,v:Dictionary,limit:int=-1) -> void:
 		var at:int=s._cell(p)
 		var island:int=s.land_id(at)
 		if island<=0: continue
-		if not first.has(island):
-			first[island]=p.id
-			continue
 		origin=s._nearest(k,at)
 		if s.land_id(origin)!=island: continue
+		var c:Dictionary=s.urban.sites[origin]
+		if c.houses==0 or c.pop>=s.urban.beds(c,v) or c.family>s._ticks:continue
+		if not first.has(origin):
+			first[origin]=p.id
+			continue
+		# Fewer families settle in the shadow of a larger market.
+		if c.pressure>0:c.family=s._ticks+roundi(c.pressure*78./maxf(15.,c.pop))
+		c.pop+=1
 		v.food-=3
 		v.birth-=8
 		v.growth+=1
 		s._spawn(k,origin,0)
-		s.people.back().parents=[first[island],p.id]
+		s.people.back().parents=[first[origin],p.id]
 		if v.pop % (50 if v.pop>=100 else 10)==0:
 			s.civil.record(s,[k],"%s人口达到%d" % [v.name,v.pop])
-		first.erase(island)
+		first.erase(origin)
 		budget-=1
 
 func can_expand(v:Dictionary,k:int) -> bool:
@@ -205,23 +213,25 @@ func can_complete(v:Dictionary,k:int,kind:int) -> bool:
 	if kind in [5,6]: return v.stress==0 and v.pop<=land
 	return kind==3
 
-func request(_s,v:Dictionary,k:int,_at:int) -> int:
-	# Keep room for the next cohort. Open a frontier when existing
-	# ground is crowded; nearby towns can work on different projects.
+func request(s,v:Dictionary,k:int,at:int,home:int=-1) -> int:
 	var waiting:Dictionary=v.pending_units
 	if v.towns==0:return 7 if waiting.get(7,0)==0 and v.pop>0 else 0
+	if home<0:home=s._nearest(k,at)
+	if not s.urban.sites.has(home):return 0
+	var c:Dictionary=s.urban.sites[home]
+	var pop:int=v.pop if v.towns==1 else c.pop
 	var land:=floori(soil.get(k,0)*0.01)
-	var demand:int=mini(land,v.pop+maxi(3,ceili(v.pop*0.12)))
+	var demand:=mini(land,pop+maxi(3,ceili(pop*.12)))
 	var room:bool=v.assets.size()+v.projects.size()<_building_slots(k,land)
-	if room:
-		var fields:int=v.farms+waiting.get(3,0)
-		if fields==0 or fields*5<demand: return 3
-		if housing(v)+waiting.get(4,0)*4<demand: return 4
-		if v.food<v.pop and fields*3<demand: return 3
-	if v.pop>=18*v.towns or land<demand*1.19 or not room:
-		if waiting.get(7,0)==0 and v.food>=4 and v.hunger==0 and v.towns<_town_slots(v,land):
-			return 7
-	if not room or v.stress>0 or v.pop>land: return 0
-	if v.pop>=10 and v.barns+waiting.get(5,0)<v.towns: return 5
-	if v.pop>=18 and v.towers+waiting.get(6,0)<v.towns: return 6
+	if room and pop>0:
+		# At most one active construction project per seat.
+		var fields:int=c.farms*s.urban.YIELD[c.tier]
+		if c.farms<s.urban.FARMS[c.tier] and (fields==0 or fields*5<demand):return 3
+		var beds:int=s.urban.beds(c,v)
+		if c.houses<s.urban.HOUSES[c.tier] and beds<demand and housing(v)<land:return 4
+		if v.food<v.pop and c.farms<s.urban.FARMS[c.tier] and fields*3<demand:return 3
+		if v.stress==0 and v.pop<=land:
+			if pop>=10 and c.barns==0:return 5
+			if pop>=18 and c.towers==0:return 6
+	if waiting.get(7,0)==0 and pop>=18 and can_expand(v,k):return 7
 	return 0

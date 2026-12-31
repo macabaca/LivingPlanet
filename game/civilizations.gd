@@ -16,6 +16,7 @@ const TREE := {"农耕":[], "木工":[], "灌溉":["农耕"], "冶铁":["木工"
 # within the initial claim radius and never cache a rejected nomad site.
 func can_found(s,at:int,members:int) -> bool:
 	if members<4 or s.villages.size()>=s.MAX_NATIONS or at<0 or at>=s.CELLS:return false
+	if not s.urban.apart(s,at):return false
 	if s.territory[at]>=0 or not s._arable(at) or s.objects[at]>=2 or s.navy.ports.has(at):return false
 	return _supports_seat(s,at,-1,clampi(1+members/2,4,6))
 
@@ -425,6 +426,8 @@ func arrive(s,p:Dictionary) -> void:
 			record(s,[k,b],v.name+"在"+other.name+"传播"+v.faith)
 		return
 	if v.food < 6 or other.wood < 3: return
+	s.urban.commerce(p.target)
+	s.urban.commerce(p.get("trade_origin",v.center))
 	v.food -= 6
 	other.food += 6
 	other.wood -= 3
@@ -445,6 +448,7 @@ func dispatch(s,p:Dictionary,v:Dictionary) -> bool:
 	if other.towns==0 or (mission and v.faith==other.faith): return false
 	var goal: int = s._nearest(k,s._cell(p))
 	if s._distance_sq(goal,s._cell(p)) > 1600: return false
+	if not mission:p.trade_origin=s._nearest(p.clan,s._cell(p))
 	return s._path(p,"mission" if mission else "trade",goal)
 
 func _peace(s,k:int,b:int) -> void:
