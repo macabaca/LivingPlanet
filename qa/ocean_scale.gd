@@ -44,7 +44,7 @@ func run():
 			app.refresh()
 			await process_frame
 			print("year ",s.elapsed," population ",s.people.size()," countries ",app.hud.state_count," ports ",s.navy.ports.size()," ships ",s.navy.ships.size()," ms ",Time.get_ticks_msec()-time)
-		if high>=12000 and i>=129:break
+		if high>=s.population_limit and i>=129:break
 	print("peak ",high," records ",s.villages.size()," encounters ",s.navy.stats," crossings ",s.navy.crossings)
 	app.sync_view(0.)
 	app.refresh()

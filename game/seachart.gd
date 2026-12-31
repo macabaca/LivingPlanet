@@ -4,7 +4,9 @@ extends RefCounted
 var land := PackedInt32Array()
 var _roots := PackedInt32Array()
 var sizes := PackedInt32Array()
-var seen := PackedInt32Array()
+var seen := PackedByteArray()
+var _side_mask:=0
+var _width_bits:=0
 var _stamp := 0
 var work := {}
 
@@ -25,51 +27,102 @@ func _union(a:int,b:int):
 	_roots[b]=a
 	sizes[a]+=sizes[b]
 
-func index_map(h:PackedInt32Array,w:int):
+# Each worker reads immutable heights and writes its own run list. Merging
+# runs in row order also preserves the historical component IDs used by saves.
+const BAND_ROWS:=32
+
+static func _scan_band(band:int,h:PackedInt32Array,w:int,output:Array):
+	var runs:=PackedInt32Array()
+	var start:=band*BAND_ROWS*w
+	for row in range(start,mini(h.size(),start+BAND_ROWS*w),w):
+		var i:=row
+		while i<row+w:
+			while i<row+w and h[i]<=0:i+=1
+			if i==row+w:break
+			runs.append(i)
+			while i<row+w and h[i]>0:i+=1
+			runs.append(i)
+	output[band]=runs
+
+func index_map(h:PackedInt32Array,w:int,parallel:bool=true):
+	var bands:=[]
+	bands.resize(ceili(float(h.size())/(w*BAND_ROWS)))
+	_width_bits=roundi(log(w)/log(2.))
+	if parallel and w>=1024 and OS.get_processor_count()>2:
+		var task:=WorkerThreadPool.add_group_task(_scan_band.bind(h,w,bands),bands.size(),mini(8,bands.size()))
+		WorkerThreadPool.wait_for_group_task_completion(task)
+	else:
+		for band in bands.size(): _scan_band(band,h,w,bands)
+	var runs:=PackedInt32Array()
+	for part in bands:runs.append_array(part)
+	var count:=runs.size()>>1
+	_roots.resize(count+1)
+	sizes.resize(count+1)
+	_roots[0]=0
+	sizes[0]=0
+	var above:=0
+	var first:=0
+	for offset in range(0,runs.size(),2):
+		var id:=1+(offset>>1)
+		_roots[id]=id
+		sizes[id]=0
+		var start:=runs[offset]
+		var end:=runs[offset+1]
+		var row:=start&~(w-1)
+		if start==row:first=id
+		# Advance to the first run intersecting this one from above.
+		while above<offset and runs[above+1]<=start-w:above+=2
+		var j:=above
+		var x:=start
+		var component:=id
+		while j<offset and runs[j]<end-w:
+			var meet:=maxi(start,runs[j]+w)
+			sizes[component]+=1+meet-x
+			_union(component,1+(j>>1))
+			component=_root(component)
+			x=meet+1
+			j+=2
+		sizes[component]+=end-x
+		if end==row+w and first>0 and runs[(first-1)*2]==row:_union(first,id)
+	for i in range(1,count+1):_roots[i]=_root(i)
 	land.resize(h.size())
 	land.fill(0)
-	_roots=PackedInt32Array([0])
-	sizes=PackedInt32Array([0])
-	for row in range(0,h.size(),w):
-		var x:=row
-		while x<row+w:
-			if h[x]<=0:
-				x+=1
-				continue
-			var a:=_roots.size()
-			var root:=a
-			var prior:=0
-			_roots.append(a)
-			sizes.append(0)
-			while x<row+w and h[x]>0:
-				land[x]=a
-				sizes[root]+=1
-				if row>0 and land[x-w]!=prior:
-					prior=land[x-w]
-					if prior>0:
-						_union(root,prior)
-						root=_root(root)
-				x+=1
-		if land[row]>0 and land[row+w-1]>0: _union(land[row],land[row+w-1])
-	for i in range(1,_roots.size()): _roots[i]=_root(i)
-	for i in land.size(): land[i]=_roots[land[i]]
-	seen.resize(h.size())
-	seen.fill(0)
+	for offset in range(0,runs.size(),2):
+		var id:=_roots[1+(offset>>1)]
+		for i in range(runs[offset],runs[offset+1]):land[i]=id
 	_stamp=0
+	seen.clear()
+
+# A path of length R can visit at most 2R+1 different rows or columns.
+# A rolling power-of-two window uniquely identifies every such cell, even
+# across the seam. A 170-cell survey needs 256 KiB on a 4096-wide planet.
+func _survey(limit:int):
+	var side:=mini(1<<_width_bits,nearest_po2(2*limit+1))
+	if side!=_side_mask+1 or seen.is_empty():
+		_side_mask=side-1
+		seen.resize(side*side)
+		seen.fill(0)
+	_stamp+=1
+	if _stamp>255:
+		seen.fill(0)
+		_stamp=1
+
+func _mark(i:int)->int:
+	return ((i>>_width_bits)&_side_mask)*(_side_mask+1)+(i&_side_mask)
 
 # A single incremental survey is shared by all ports. Frontier, predecessors
 # and samples are serialized so saving mid-survey does not change future trips.
 func start(home:int,water:int,reach:int):
-	_stamp+=1
-	seen[water]=_stamp
+	_survey(reach)
+	seen[_mark(water)]=_stamp
 	work={"home":home,"limit":reach,"head":0,"queue":PackedInt32Array([water]),
 		"parent":PackedInt32Array([-1]),"dist":PackedInt32Array([0]),"coast":{},"foreign":{}}
 
 func resume(saved:Dictionary):
 	work=saved
 	if work.is_empty():return
-	_stamp+=1
-	for i in work.queue: seen[i]=_stamp
+	_survey(work.limit)
+	for i in work.queue: seen[_mark(i)]=_stamp
 
 func route(index:int)->PackedInt32Array:
 	var path:=PackedInt32Array()
@@ -115,11 +168,13 @@ func advance(s,ports:Dictionary,budget:int) -> bool:
 				1:j=i-w
 				2:j=i-1 if x>0 else i-1+w
 				_:j=i+w
-			if j<0 or j>=h.size() or seen[j]==_stamp:continue
+			if j<0 or j>=h.size():continue
+			var slot:=((j>>_width_bits)&_side_mask)*(_side_mask+1)+(j&_side_mask)
+			if seen[slot]==_stamp:continue
 			if h[j]>0:
 				_sample(s,ports,i,j,head,d)
 			elif d<limit:
-				seen[j]=_stamp
+				seen[slot]=_stamp
 				work.queue.append(j)
 				work.parent.append(head)
 				work.dist.append(d+1)

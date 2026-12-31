@@ -29,6 +29,8 @@ var _seen := PackedInt32Array()
 const HEIGHT := 0.38
 const CALM := 0.11
 var _population := preload("res://demography.gd").new()
+var parallel_enabled:=true
+var actor_batch:=preload("res://actor_batch.gd").new()
 var _regrowth := {}
 var _plot_bins := {}
 const OBJECT_NAMES := ["", "林木", "岩石", "农田", "民居", "谷仓", "瞭望塔", "风车"]
@@ -61,6 +63,7 @@ var _carry := 0.0
 var _uid := 0
 var _rng := RandomNumberGenerator.new()
 var _fields := {}
+var _harvest_rates := {}
 var _reserved := {} # Cell -> worker ID, released on interruption or completion.
 var _adj := {}
 var _parent := PackedInt32Array()
@@ -76,6 +79,7 @@ func _size_world(options: Dictionary) -> void:
 	_population = preload("res://demography.gd").new()
 	_regrowth.clear()
 	_plot_bins.clear()
+	_harvest_rates.clear()
 	navy = preload("res://maritime.gd").new()
 	population_limit = Sizes.BUDGET[SIZE]
 	members.clear()
@@ -91,7 +95,9 @@ func _size_world(options: Dictionary) -> void:
 	CELLS = SIZE * ROWS
 	_adj.clear()
 	_reach.clear()
-	_parent.resize(CELLS)
+	# Breadth-first routes need one back link per queue slot, rather
+	# than a second full planet of parent IDs (32 MiB at width 4096).
+	_parent.resize(7400)
 	_seen.resize(CELLS)
 	_seen.fill(0)
 	_stamp = 0
@@ -133,13 +139,16 @@ func _land_score(i: int) -> float:
 				if objects[cell] == 1: value += 0.42
 	return value + water_bonus + _rng.randf()
 
-func _pick_sites(count: int) -> Array:
+func _pick_sites(count: int, generator=null) -> Array:
 	# A stratified sample keeps the number of detailed evaluations bounded
 	# on large worlds; each region contributes one short-listed valley.
+	var cancellable:bool=generator!=null and generator.has_method("is_cancelled")
 	var shortlist := {}
 	var stride := maxi(1,SIZE >> 8)
 	var block := maxi(4,SIZE >> 6) if count>100 else maxi(4,SIZE >> 5)
+	if count>512: block=maxi(4,SIZE>>7)
 	for row in range(2,ROWS - 2,stride):
+		if cancellable and generator.is_cancelled(): return []
 		for col in range(0,SIZE,stride):
 			var i := mini(ROWS-2,row+_rng.randi_range(0,stride-1)) * SIZE + col + _rng.randi_range(0,stride-1)
 			if not _arable(i): continue
@@ -155,6 +164,7 @@ func _pick_sites(count: int) -> Array:
 	# Alternate nearby fertile valleys with distant regions. These are
 	# sampling locations for individuals, never capital or faction assignments.
 	for k in count:
+		if cancellable and (k&15)==0 and generator.is_cancelled(): return []
 		var best := -INF
 		var pick := -1
 		for idx in candidates.size():
@@ -177,17 +187,30 @@ func _pick_sites(count: int) -> Array:
 	# A sparse archipelago can exhaust the shortlist before reaching a
 	# custom population target. Relax spacing only in this final pass.
 	if sites.size() < count:
+		var nearby:={}
+		for site in sites:
+			var sector:=_bin(site)
+			if not nearby.has(sector): nearby[sector]=[]
+			nearby[sector].append(site)
 		for gap in [8,6,4]:
 			for n in mini(CELLS,12000):
 				if sites.size() >= count: break
+				if cancellable and (n&255)==0 and generator.is_cancelled(): return []
 				var i := _rng.randi_range(SIZE,CELLS-SIZE-1)
 				if not _arable(i): continue
 				var clear := true
-				for other in sites:
-					if _distance_sq(i,other) < gap * gap:
-						clear = false
-						break
-				if clear: sites.append(i)
+				for b in _around(i):
+					if not nearby.has(b): continue
+					for other in nearby[b]:
+						if _distance_sq(i,other) < gap * gap:
+							clear = false
+							break
+					if not clear: break
+				if clear:
+					var sector:=_bin(i)
+					if not nearby.has(sector): nearby[sector]=[]
+					nearby[sector].append(i)
+					sites.append(i)
 	return sites
 
 func _cell(p: Dictionary) -> int:
@@ -211,7 +234,9 @@ func _log_event(message: String) -> void:
 func _set_object(i: int, kind: int, owner: int = -1) -> void:
 	if objects[i] == kind and owners[i] == owner: return
 	var rock_changed:bool=objects[i]==2 or kind==2
-	if objects[i] == 3: _fields.erase(i)
+	if objects[i] == 3:
+		_fields.erase(i)
+		_harvest_rates.erase(i)
 	if objects[i] == 1: _woodlots[_bin(i)].erase(i)
 	if kind==1: _register_tree(i)
 	if owners[i] >= 0: _account(owners[i], i, objects[i], -1)
@@ -256,18 +281,21 @@ func new_ocean(world_seed: int, options: Dictionary = {}) -> void:
 	_log_event("大洋初生，抬升陆地以供定居")
 	navy.prepare(self)
 
-func new_world(world_seed: int, _sandbox: bool = true, empty: bool = false, options: Dictionary = {}) -> void:
+func new_world(world_seed: int, _sandbox: bool = true, empty: bool = false, options: Dictionary = {}, generator=null) -> void:
 	_reset_world(world_seed,options)
 	settings.trees = clampf(float(settings.get("trees",1.0)),0.0,2.0)
 	settings.wildlife = bool(settings.get("wildlife",true))
-	geo = preload("res://geography.gd").new().generate(world_seed,settings)
+	if generator==null: generator=preload("res://geography.gd").new()
+	geo = generator.generate(world_seed,settings)
+	if geo.is_empty(): return
 	elevation = geo.elevation.duplicate()
-	_seed_vegetation()
+	if not _seed_vegetation(generator): return
 	var total := clampi(int(settings.get("people",0)),0,Sizes.MAX_START[SIZE])
 	if total == 0:
 		var base: int = Sizes.BASE[SIZE]
 		total = clampi(roundi(base * sqrt(geo.get("land_ratio",0.38)/0.38)),24,Sizes.MAX_START[SIZE])
-	if not empty: _disperse(total)
+	if not empty: _disperse(total,generator)
+	if generator.has_method("is_cancelled") and generator.is_cancelled(): return
 	if settings.wildlife:
 		for kind in [0, 1]:
 			for n in (75 if kind == 0 else 10):
@@ -282,10 +310,10 @@ func new_world(world_seed: int, _sandbox: bool = true, empty: bool = false, opti
 	else: _log_event("%d 位先民散居荒野，逐水草而生" % people.size())
 	navy.prepare(self)
 
-func _disperse(total: int) -> void:
+func _disperse(total: int, generator=null) -> void:
 	# Sample resource-rich regions. Nobody owns a place or starts with a
 	# faction. Which people meet depends only on their subsequent positions.
-	var sites := _pick_sites(clampi(roundi(total/8.3),2,mini(512,SIZE >> 1)))
+	var sites := _pick_sites(clampi(roundi(total/8.3),2,SIZE >> 1),generator)
 	if sites.is_empty(): return
 	for n in total:
 		var origin: int = sites[n if n<sites.size() else _rng.randi_range(0,sites.size()-1)]
@@ -389,9 +417,12 @@ func _join(p:Dictionary,k:int) -> void:
 	v.wood += 1
 	p.peer = -1
 
-func _forage(p:Dictionary) -> void:
+func _forage(p:Dictionary,planned:int=-1) -> void:
 	var at := _cell(p)
 	if p.satiety<20 and _gather_tree(p,at,"food"): return
+	if planned>=0:
+		if not _path(p,"gather" if p.peer>=0 else "water",planned): _wander(p,3)
+		return
 	var goal := at
 	var best := -INF
 	var short := people.size()>=1200
@@ -446,8 +477,9 @@ func _encounters() -> void:
 			for hub in _hub_bins[sector]:
 				var d := _distance_sq(at,hub)
 				if d>dist or (d==dist and owners[hub]>=clan): continue
-				var route := {"x":p.x,"z":p.z,"route":[]}
-				if not _path(route,"seek",hub): continue
+				if not _reach.has(hub) or not _reach[hub].cells.has(at):
+					var route := {"x":p.x,"z":p.z,"route":[]}
+					if not _path(route,"seek",hub): continue
 				dist = d
 				clan = owners[hub]
 		p.peer = index
@@ -588,19 +620,32 @@ func _forest_density(i: int) -> float:
 		density *= 0.62 + 0.72 * geo.moisture[i]
 	return minf(0.82,density)
 
-func _seed_vegetation() -> void:
+func _seed_vegetation(generator=null) -> bool:
+	var cancellable:bool=generator!=null and generator.has_method("is_cancelled")
+	var rivers:PackedInt32Array=geo.rivers
+	var biomes:PackedByteArray=geo.biomes
+	var temperature:PackedFloat32Array=geo.temperature
+	var moisture:PackedFloat32Array=geo.moisture
+	var scale:float=settings.trees
 	for i in CELLS:
-		if elevation[i] <= 0 or is_river(i): continue
+		if cancellable and (i&65535)==0 and generator.is_cancelled(): return false
+		if elevation[i]<=0 or rivers[i]>=0: continue
 		var roll := _rng.randf()
-		if roll < _forest_density(i):
+		var density:=0.0
+		if elevation[i]<6 and temperature[i]>=-15 and temperature[i]<=42:
+			density=minf(0.82,TREE_CHANCE[biomes[i]]*scale*(0.62+0.72*moisture[i]))
+		if roll<density:
 			objects[i] = 1
 			_register_tree(i)
 		elif roll > (0.82 if elevation[i] >= 6 else 0.98): objects[i] = 2
+	return true
 
 func _register_tree(i:int) -> void:
 	var b := _bin(i)
-	if not _woodlots.has(b): _woodlots[b]={}
-	_woodlots[b][i] = true
+	# Bins have at most 256 entries and use four bytes per tree. Iteration
+	# is the common operation; removing a harvested tree is local.
+	if not _woodlots.has(b): _woodlots[b]=PackedInt32Array()
+	_woodlots[b].append(i)
 
 func _gather_tree(p:Dictionary,at:int,job:String) -> bool:
 	# Only query lots that can intersect the walking budget, prioritising
@@ -628,18 +673,29 @@ func _pasture(i: int) -> bool:
 func _arable(i: int) -> bool:
 	return _dry(i) and not is_river(i) and _biome(i) not in [9,10]
 
+func water_changed(i:int) -> void:
+	dirty_cells.append(i)
+	_harvest_rates.erase(i)
+	for near in _neighbors(i): _harvest_rates.erase(near)
+	if territory[i]>=0: _population.transfer(self,i,territory[i],territory[i])
+
 func _crop_rate(i: int, season: int) -> int:
 	if geo.is_empty(): return [10,13,9,5][season]
+	if _harvest_rates.has(i): return _harvest_rates[i][season]
 	var wet: float = geo.moisture[i]
 	for near in _neighbors(i):
 		if is_river(near):
 			wet = maxf(wet,0.85)
 			break
-	var regional := (season + 2) % 4 if i >= CELLS / 2 else season
 	var amplitude := absf(floorf(float(i)/SIZE) - (ROWS - 1)*0.5) * 2.0 / (ROWS - 1)
-	var temperature: float = geo.temperature[i] + [0.0,14.0,0.0,-14.0][regional] * amplitude
-	var warmth := clampf(1.25 - absf(temperature - 21.0) / 23.0,0.1,1.0)
-	return maxi(1,roundi((3 + 14 * wet) * warmth))
+	var rates:=Vector4i()
+	for quarter in 4:
+		var regional := (quarter + 2) % 4 if i >= CELLS / 2 else quarter
+		var temperature: float = geo.temperature[i] + [0.0,14.0,0.0,-14.0][regional] * amplitude
+		var warmth := clampf(1.25 - absf(temperature - 21.0) / 23.0,0.1,1.0)
+		rates[quarter]=maxi(1,roundi((3 + 14 * wet) * warmth))
+	_harvest_rates[i]=rates
+	return rates[season]
 
 func _cancel(p: Dictionary) -> void:
 	if _reserved.get(p.target, -1) == p.id: _reserved.erase(p.target)
@@ -684,6 +740,10 @@ func _account(k: int, i: int, kind: int, delta: int) -> void:
 	if kind == 7 or territory[i] != k or delta<0:
 		_pending[k]=true
 		_borders_dirty = true
+	elif _influence.has(i):
+		# New buildings secure their own plot immediately. Otherwise an
+		# expanding neighbour might claim it until the next full reload.
+		_influence[i][k]=-1
 	if kind != 7: return
 	var b := _bin(i)
 	if delta > 0:
@@ -708,36 +768,42 @@ func step(dt: float) -> void:
 		# Spread independent actors across ticks. Clock-based aging and
 		# movement preserve elapsed time even when the population changes.
 		var stride := 5 if people.size()>=1200 else (2 if people.size()>=320 else 1)
+		if people.size()>=12000: stride=8 if people.size()>=24000 else 6
 		var last := people.size()-1
 		last -= posmod(last-_ticks,stride)
-		for index in range(last,-1,-stride):
-			var p: Dictionary = people[index]
-			var ticks := clampi(_ticks-int(p.last_tick),1,10)
-			var years := floori(_ticks*0.1)-floori(p.last_tick*0.1)
-			p.last_tick = _ticks
-			if years>0: p.age+=years
-			if p.get("aboard",0)>0: continue
-			if p.clan<0: p.satiety-=years
-			if p.age>=p.life or (p.clan<0 and p.satiety<=0):
-				_remove_person(index)
-				continue
-			_worker_tick(p,ticks)
-			if p.clan<0: _track(p)
-			if p.wet>=80:
-				_log_event((villages[p.clan].name if p.clan>=0 else "荒野") + "失去一名居民")
-				_remove_person(index)
+		if people.size()>=1200:
+			actor_batch.run(self,last,stride,parallel_enabled)
+		else:
+			for index in range(last,-1,-stride): _actor_tick(index)
 		_animal_tick()
 		navy.tick(self)
 		if _borders_dirty: _rebuild_claims()
+
+func _actor_tick(index:int) -> void:
+	var p:Dictionary=people[index]
+	var ticks:=clampi(_ticks-int(p.last_tick),1,10)
+	var years:=_ticks/10-int(p.last_tick)/10
+	p.last_tick=_ticks
+	if years>0: p.age+=years
+	if p.get("aboard",0)>0: return
+	if p.clan<0: p.satiety-=years
+	if p.age>=p.life or (p.clan<0 and p.satiety<=0):
+		_remove_person(index)
+		return
+	_worker_tick(p,ticks)
+	if p.clan<0: _track(p)
+	if p.wet>=80:
+		_log_event((villages[p.clan].name if p.clan>=0 else "荒野") + "失去一名居民")
+		_remove_person(index)
 
 # Worker paths are short searches over walkable cells. A worker checks each
 # edge once more before moving across it, so edits can interrupt existing jobs.
 func _edge(a: int, b: int) -> bool:
 	return elevation[b] > 0 and absi(elevation[a] - elevation[b]) <= 3
 
-func _path(p: Dictionary, job: String, goal: int = -1) -> bool:
+func _path(p: Dictionary, job: String, goal: int = -1, direct_only:bool=false) -> bool:
 	var from := _cell(p)
-	if job=="return" and villages[p.clan].towns>0: goal=_nearest(p.clan,from)
+	if job=="return" and goal<0 and villages[p.clan].towns>0: goal=_nearest(p.clan,from)
 	if goal>=0 and navy._rev==terrain_rev and navy.atlas.land[from]!=navy.atlas.land[goal] and job!="return":
 		return false
 	if goal>=0 and _distance_sq(from,goal)<=900:
@@ -761,6 +827,7 @@ func _path(p: Dictionary, job: String, goal: int = -1) -> bool:
 			p.wait=0
 			if job in ["farm","food","tree","house","pioneer"]: _reserved[goal]=p.id
 			return true
+	if direct_only: return false
 	if job=="return": goal=-1
 	_queue[0] = from
 	_stamp += 1
@@ -768,7 +835,6 @@ func _path(p: Dictionary, job: String, goal: int = -1) -> bool:
 		_seen.fill(0)
 		_stamp = 1
 	_seen[from] = _stamp
-	_parent[from] = from
 	var head := 0
 	var tail := 1
 	var limit := 850 if goal >= 0 else 172
@@ -792,16 +858,18 @@ func _path(p: Dictionary, job: String, goal: int = -1) -> bool:
 			p.job = job
 			p.active = true
 			p.wait = 0
-			while i != from:
-				p.route.append(i)
-				i = _parent[i]
+			var slot:=head-1
+			while slot>0:
+				p.route.append(_queue[slot])
+				slot=_parent[slot]
 			if job in ["farm", "food", "tree", "house", "pioneer"]: _reserved[p.target] = p.id
 			return true
 		for n in _neighbors(i):
 			if _seen[n] == _stamp: continue
 			if job != "flee" and not _edge(i, n): continue
+			if tail>=_queue.size(): break
 			_queue[tail] = n
-			_parent[n] = i
+			_parent[tail] = head-1
 			_seen[n] = _stamp
 			tail += 1
 	return false
@@ -929,10 +997,10 @@ func _site_quality(i:int,kind:int,at:int) -> float:
 	else: rating+=1.0 if territory[i]>=0 else 0.0
 	return rating
 
-func _build_work(p: Dictionary, v: Dictionary) -> bool:
+func _build_work(p: Dictionary, v: Dictionary, home:int=-1) -> bool:
 	if v.wood<2 or v.next_restock>elapsed: return false
 	var at:=_cell(p)
-	var hub:=_nearest(p.clan,at) if v.towns else at
+	var hub:=(home if home>=0 else _nearest(p.clan,at)) if v.towns else at
 	if v.projects.has(hub) or elapsed<v.next_bids.get(hub,0.0): return false
 	var kind:=_population.request(self,v,p.clan,at)
 	if kind==0:
@@ -986,19 +1054,22 @@ func _local_field(k:int,at:int,v:Dictionary) -> int:
 				best=dist
 	return target
 
-func _choose_job(p: Dictionary) -> void:
+func _choose_job(p: Dictionary, planned_home:int=-1, planned_field:int=-2) -> void:
 	if p.clan<0:
 		_forage(p)
 		return
 	var v: Dictionary = villages[p.clan]
 	var at := _cell(p)
 	if p.cargo != 0:
-		if _path(p, "return"): return
+		if _path(p, "return",planned_home if v.towns else -1): return
 		# A destroyed mill leaves workers to drop supplies in a temporary camp.
 		_deposit(p)
-	if _build_work(p,v): return
+	if _build_work(p,v,planned_home): return
 	if v.food < 26 + 2 * v.pop:
-		var field := _local_field(p.clan,at,v)
+		# An earlier resident can take the proposed crop during commit.
+		var field := planned_field
+		if field==-2 or (field>=0 and (_reserved.has(field) or _fields.get(field,0)<100)):
+			field=_local_field(p.clan,at,v)
 		if field >= 0 and _path(p,"farm",field): return
 		if v.food < 5 and v.get("forage",0)<=elapsed:
 			if _gather_tree(p,at,"food"): return
@@ -1012,10 +1083,12 @@ func _choose_job(p: Dictionary) -> void:
 		return
 	# Idle workers spend part of the day at home. Short, straight strolls
 	# avoid running a scored search for thousands of off-duty residents.
-	var home := _nearest(p.clan,at)
+	var home := planned_home if planned_home>=0 else _nearest(p.clan,at)
 	if _distance_sq(home,at)>40 and _path(p,"walk",home): return
 	var target := _offset(at,_rng.randi_range(-3,3),_rng.randi_range(-3,3))
-	if target<0 or not _dry(target) or not _path(p,"walk",target): p.wait=15
+	# Casual strolls can wait for another direction. Never flood-fill a
+	# whole neighbourhood for a blocked three-cell leisure destination.
+	if target<0 or not _dry(target) or not _path(p,"walk",target,true): p.wait=15
 
 func _deposit(p: Dictionary) -> void:
 	var v: Dictionary = villages[p.clan]
@@ -1254,6 +1327,7 @@ func apply(tool: String, cell: int, radius: int) -> String:
 		if hits:
 			terrain_rev += 1
 			object_rev += 1
+			_harvest_rates.clear()
 			_rebuild_claims()
 		return ""
 	if tool == "trees": return "新栽 %d 棵树" % hits if hits else "请在低海拔空地上种树"
@@ -1282,15 +1356,19 @@ func describe(cell: int) -> String:
 		return "%s · %d℃ · 湿度 %d%% · 高 %d" % [title, roundi(geo.temperature[cell]), roundi(geo.moisture[cell]*100), elevation[cell]]
 	return "%s · 海拔 %d" % [title,elevation[cell]]
 
-func dump() -> Dictionary:
+func dump(clone:bool=true) -> Dictionary:
 	var census := []
 	for group in members: census.append(group.keys())
-	return {"version":4, "regrowth":_regrowth, "navy":navy.dump(), "census":census, "geo":geo, "settings":settings, "seed":seed_value, "random":_rng.state, "ticks":_ticks, "carry":_carry,
+	var state := {"version":4, "regrowth":_regrowth, "navy":navy.dump(), "census":census, "geo":geo, "settings":settings, "seed":seed_value, "random":_rng.state, "ticks":_ticks, "carry":_carry,
 		"uid":_uid, "elevation":elevation, "objects":objects, "owners":owners, "people":people,
-		"animals":animals, "villages":villages, "events":events, "fields":_fields, "reserved":_reserved}.duplicate(true)
+		"animals":animals, "villages":villages, "events":events, "fields":_fields, "reserved":_reserved}
+	# The streaming writer holds the simulation paused for the view's lifetime.
+	return state.duplicate(true) if clone else state
 
-func restore(data: Dictionary) -> void:
-	var state := data.duplicate(true)
+func restore(data: Dictionary, clone:bool=true) -> void:
+	# A freshly deserialized save can hand over its containers without
+	# doubling all of the citizen, nation and vessel records in memory.
+	var state := data.duplicate(true) if clone else data
 	seed_value = state.seed
 	geo = state.get("geo", {})
 	_size_world(state.get("settings", {}))

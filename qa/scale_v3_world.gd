@@ -32,7 +32,7 @@ func _init():
 	var n=4096
 	var time=Time.get_ticks_msec()
 	s.new_world(53201,true,false,{"width":1024,"people":n})
-	expect(s.population_limit==12000,"natural max")
+	expect(s.population_limit==16000,"natural max")
 	expect(s.villages.size()==0 and s.people.size()==n,"no preset nation")
 	print("generation ms=",Time.get_ticks_msec()-time)
 	for j in 14:
