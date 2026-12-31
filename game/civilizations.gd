@@ -10,6 +10,33 @@ const FAITH := ["日轮教","林灵信仰","海神信仰","星辰教","先祖信
 const TRAITS := ["好战","仁善","虔诚","远见","经商"]
 const TREE := {"农耕":[], "木工":[], "灌溉":["农耕"], "冶铁":["木工"], "文字":["农耕"], "商路":["文字","木工"], "城防":["冶铁"], "医学":["灌溉","文字"], "星历":["文字","商路"], "造船":["木工"], "航海":["造船","文字"], "远洋":["航海","星历"]}
 
+# A state's budget is local. Uninhabited forest across a channel cannot
+# subsidise another capital on a crowded shore. Count only land reachable
+# within the initial claim radius and never cache a rejected nomad site.
+func can_found(s,at:int,members:int) -> bool:
+	if members<4 or s.villages.size()>=s.MAX_NATIONS or at<0 or at>=s.CELLS:return false
+	if s.territory[at]>=0 or not s._arable(at) or s.objects[at]>=2 or s.navy.ports.has(at):return false
+	return _supports_seat(s,at,-1,clampi(1+members/2,4,6))
+
+func _supports_seat(s,at:int,owner:int,residents:int) -> bool:
+	# First-generation camps can round up half a resident's yield. A
+	# larger breakaway town must already support a household of its own.
+	var need:=residents*100-50
+	var frontier:=[at]
+	var seen:={at:true}
+	var head:=0
+	while head<frontier.size():
+		var cell:int=frontier[head]
+		head+=1
+		if s.territory[cell]!=owner or s.navy.ports.has(cell):continue
+		need-=s._population.points(s,cell)
+		if need<=0:return true
+		for i in s._neighbors(cell):
+			if seen.has(i) or not s._edge(cell,i) or s._distance_sq(at,i)>25:continue
+			seen[i]=true
+			frontier.append(i)
+	return false
+
 func _name(s,land:String,seed_number:int) -> String:
 	var pool: String = SUFFIX[land]
 	var taken := {}
@@ -122,7 +149,8 @@ func _institutions(s,k:int,with_districts:bool) -> Dictionary:
 	if "航海" in tech: sea_power+=2
 	if "远洋" in tech: sea_power+=3
 	if mapped and v.towns>1:
-		for at in s.navy.ports:
+		for at in s.navy.sites_for(k):
+			if not s.navy.ports.has(at):continue
 			var dock:Dictionary=s.navy.ports[at]
 			if dock.clan!=k or at<0 or at>=islands.size(): continue
 			if islands[at]>0: harbors[islands[at]]=true
@@ -187,6 +215,7 @@ func _institutions(s,k:int,with_districts:bool) -> Dictionary:
 		var cap:Dictionary=s.capacity(k)
 		var shortage:=clampf(1.0-float(cap.limit)/pop,0.0,1.0)
 		distress+=roundi(23.0*shortage)
+		if shortage>0: distress+=mini(12,floori(cap.get("stress",0)*.25))
 	# Widely spaced hamlets require enough residents to staff a council.
 	if v.towns>=3: distress+=clampi(21-roundi(4.0*pop/v.towns),0,17)
 	if not v.wars.is_empty(): distress+=8
@@ -493,7 +522,8 @@ func _cede(s,from:int,to:int,district:Dictionary) -> void:
 			p.aboard=0
 		s._cancel(p)
 		s.change_clan(p,to)
-	for at in s.navy.ports:
+	for at in s.navy.sites_for(from).keys():
+		if not s.navy.ports.has(at): continue
 		var port:Dictionary=s.navy.ports[at]
 		if port.clan==from and port.get("hub",-1) in district.seats and port.has("water"):
 			s.navy._port_ok(s,at,port)
@@ -537,6 +567,11 @@ func _revolt(s,k:int,v:Dictionary,report:Dictionary) -> void:
 	v.councils=fresh
 	if candidate.is_empty() or s.elapsed<v.independence or v.pop<10 or not v.wars.is_empty():return
 	if s.villages.size()>=s.MAX_NATIONS:return
+	# Secession reallocates existing territory. The two capitals must
+	# each be able to support a founding household on their own ground.
+	if not _supports_seat(s,candidate.seat,k,4) or not _supports_seat(s,v.center,k,4):
+		v.councils[candidate.seat]=55
+		return
 	var district:=_district(s,k,candidate.hubs)
 	if district.members.size()<4 or district.members.size()>v.pop-4:
 		# An abandoned outpost cannot declare independence. Allow another
