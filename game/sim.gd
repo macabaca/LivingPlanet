@@ -34,7 +34,7 @@ var parallel_enabled:=true
 var actor_batch:=preload("res://actor_batch.gd").new()
 var _regrowth := {}
 var _plot_bins := {}
-const OBJECT_NAMES := ["", "林木", "岩石", "农田", "民居", "谷仓", "瞭望塔", "风车"]
+const OBJECT_NAMES := ["", "林木", "岩石", "农田", "民居", "谷仓", "瞭望塔", "风车", "商铺"]
 const JOB_NAMES := {"board":"登船", "sail":"航行", "soldier":"出征", "mission":"传教", "water":"逐水", "gather":"寻伴", "walk":"漫步", "food":"采果", "tree":"采木", "farm":"收割", "house":"建房", "pioneer":"拓荒", "trade":"贸易", "flee":"避水", "return":"运送"}
 
 const BIOME_NAMES := ["海洋","沙滩","草原","温带林","雨林","荒漠","稀树草原","针叶林","苔原","冰原","高山","湿地"]
@@ -665,10 +665,10 @@ func _gather_tree(p:Dictionary,at:int,job:String) -> bool:
 	# reachable trees in their own settlement before going outside.
 	var inner:Array[int]=[]
 	var home:=-1
-	var radius:=0
+	var layout
 	if job=="tree" and p.clan>=0 and villages[p.clan].towns:
 		home=_nearest(p.clan,at)
-		radius=urban.core_radius(home)
+		layout=urban.plan(self,home)
 	var nearest := -1
 	var best := 100
 	var span := SIZE>>4
@@ -682,11 +682,9 @@ func _gather_tree(p:Dictionary,at:int,job:String) -> bool:
 				var d := _distance_sq(i,at)
 				if d>100 or _reserved.has(i):continue
 				if navy._rev==terrain_rev and navy.atlas.land[i]!=navy.atlas.land[at]: continue
-				if home>=0:
-					var delta:=absi(i%SIZE-home%SIZE)
-					if mini(delta,SIZE-delta)<=radius and absi(i/SIZE-home/SIZE)<=radius:
-						inner.append(d*CELLS+i)
-						continue
+				if home>=0 and layout.plots.has(i):
+					inner.append(d*CELLS+i)
+					continue
 				if d>best or (d==best and i>=nearest):continue
 				best=d
 				nearest=i
@@ -755,8 +753,8 @@ func _remove_person(index: int) -> void:
 	_detach(p)
 	if p.clan>=0 and villages[p.clan].pop==0: civil.fall(self,p.clan)
 
-const BUILD_FIELDS := ["", "", "", "farms", "houses", "barns", "towers", "towns"]
-const BUILD_COST := [0,0,0,2,4,6,9,12]
+const BUILD_FIELDS := ["", "", "", "farms", "houses", "barns", "towers", "towns", "shops"]
+const BUILD_COST := [0,0,0,2,4,6,9,12,3]
 
 func _account(k: int, i: int, kind: int, delta: int) -> void:
 	var v: Dictionary = villages[k]
@@ -1059,7 +1057,7 @@ func _site(i: int, kind: int, worker:int=-1) -> bool:
 	if i<0 or i>=CELLS or not _arable(i) or objects[i]!=0 or navy.ports.has(i): return false
 	if _reserved.has(i) and _reserved[i]!=worker: return false
 	if kind in [3,7] and _biome(i) in [5,8]: return false
-	if kind in [3,4,5,6]:return true
+	if kind in [3,4,5,6,8]:return true
 	for sector in _around(i):
 		if not _hub_bins.has(sector): continue
 		for hub in _hub_bins[sector]:
@@ -1094,30 +1092,44 @@ func _build_work(p: Dictionary, v: Dictionary, home:int=-1) -> bool:
 		return false
 	v.next_bids[hub]=elapsed+2.5
 	var tier:int=urban.sites[hub].tier if v.towns else 0
-	var r:=mini(6,4+tier) if kind==3 else (3+tier/2)
+	var layout=urban.plan(self,hub) if kind!=7 else null
+	var r:=mini(10,5+tier+int(tier==4)) if kind==3 else int(layout.radius+1 if layout else 5)
 	if kind==7:r=urban.pitch+8 if v.towns else 5
 	var best:=-INF
 	var chosen:=-1
 	var options:=0
-	for attempt in (26 if kind==7 else 23):
+	for attempt in (26 if kind==7 else 44):
 		var dx:=_rng.randi_range(-r,r)
 		var dz:=_rng.randi_range(-r,r)
 		var dist:=dx*dx+dz*dz
 		if kind==7 and v.towns and (dist<urban.pitch*urban.pitch or dist>r*r):continue
-		if kind==3 and (dist<10 or dist>r*r):continue
+		if kind==3 and (dist<9 or dist>r*r):continue
 		if kind in [5,6] and dist<5:continue
-		if kind in [4,5,6] and (dist>r*r or dist==0):continue
+		if kind in [4,5,6,8] and (dist>r*r or dist==0):continue
 		var i:=_offset(hub,dx,dz)
 		if i<0 or (kind!=7 and territory[i]!=p.clan): continue
 		if _distance_sq(at,i)>(1156 if kind==7 else 256) or not _site(i,kind): continue
 		var rating:=_site_quality(i,kind,at)
+		if layout:
+			if kind==3:
+				if layout.plots.has(i):rating-=75.
+				if layout.streets.has(i):rating-=40.
+			else:
+				if layout.streets.has(i):continue
+				if kind==8:
+					if not layout.plots.has(i) or not layout.frontage(self,i):continue
+					if tier==4 and not layout.core.has(i):rating+=4.
+				if not layout.plots.has(i):rating-=28.
+				if layout.frontage(self,i):rating+=2.
+				rating+=float(absi(hash(Vector2i(seed_value,i)))%240)*.013
 		if kind==4:
-			rating-=dist*.38+abs(elevation[i]-elevation[hub])*1.2
-			if dx==0 or dz==0:rating-=2.5
+			rating-=dist*.13+abs(elevation[i]-elevation[hub])*1.2
+			if tier>=3:rating+=minf(4.,dist*.18)
 			if tier>=1:
 				for edge in _neighbors(i):
 					if objects[edge]==4:rating+=1.5
 		if kind==3:
+			if layout.plots.has(i) and tier>=2:continue
 			for edge in _neighbors(i):
 				if objects[edge]==3:rating+=2.0
 		if rating>best:
@@ -1406,7 +1418,7 @@ func apply(tool: String, cell: int, radius: int) -> String:
 						_population.transfer(self,i,territory[i],territory[i])
 					for sector in _around(i):
 						for hub in _hub_bins.get(sector,{}):
-							if _distance_sq(i,hub)<=121:
+							if _distance_sq(i,hub)<=196:
 								urban.sites[hub].next=0
 								_reach.erase(hub)
 								_pending[owners[hub]]=true
@@ -1460,10 +1472,11 @@ func describe(cell: int) -> String:
 	if navy.ports.has(cell): title = "港口"
 	if owners[cell] >= 0:
 		var v: Dictionary = villages[owners[cell]]
+		if objects[cell]==8:title=urban.UNITS[urban.unit(self,cell)]
 		if objects[cell]==7 and urban.sites.has(cell):title=urban.title(cell)+" · "+urban.center(cell,v)
 		if objects[cell]==4:
 			var special:=urban.monument(cell)
-			title=urban.MONUMENTS[special] if special>=0 else ["民居","联排住宅","多层街屋","高层街屋"][urban.residence(cell)]
+			title=urban.MONUMENTS[special] if special>=0 else ["民居","联排住宅","多层街屋","高层街屋","都会街坊"][urban.residence(cell)]
 		title = v.name + " · " + title
 	if objects[cell] == 3: title += " %d%%" % _fields[cell]
 	var resident_pool: Dictionary = members[territory[cell]] if territory[cell]>=0 else _roam.get(_bin(cell),{})
@@ -1478,7 +1491,7 @@ func describe(cell: int) -> String:
 func dump(clone:bool=true) -> Dictionary:
 	var census := []
 	for group in members: census.append(group.keys())
-	var state := {"version":5, "settlements":urban.sites, "regrowth":_regrowth, "navy":navy.dump(), "census":census, "geo":geo, "settings":settings, "seed":seed_value, "random":_rng.state, "ticks":_ticks, "carry":_carry,
+	var state := {"version":6, "settlements":urban.sites, "regrowth":_regrowth, "navy":navy.dump(), "census":census, "geo":geo, "settings":settings, "seed":seed_value, "random":_rng.state, "ticks":_ticks, "carry":_carry,
 		"uid":_uid, "elevation":elevation, "objects":objects, "owners":owners, "people":people,
 		"animals":animals, "villages":villages, "events":events, "fields":_fields, "reserved":_reserved}
 	# The streaming writer holds the simulation paused for the view's lifetime.

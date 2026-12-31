@@ -28,7 +28,7 @@ func transfer(s, i:int, old:int, current:int) -> void:
 
 func prepare(v:Dictionary) -> void:
 	# merge leaves counters from newer saves intact.
-	v.merge({"extra_beds":0,"extra_stock":0,"extra_fields":0,"deliveries":0,"harvest":0.0,"farm_rate":0,"projects":{},"next_bids":{},
+	v.merge({"shops":0,"extra_beds":0,"extra_stock":0,"extra_fields":0,"deliveries":0,"harvest":0.0,"farm_rate":0,"projects":{},"next_bids":{},
 		"growth":0,"next_parent":0,"forester":0,"pending_units":{},"storage":48,
 		"stress":0,"losses":0,"pressure_debt":0.0})
 
@@ -210,7 +210,7 @@ func can_complete(v:Dictionary,k:int,kind:int) -> bool:
 	var land:=floori(soil.get(k,0)*0.01)
 	if v.towns==0 or v.assets.size()>=_building_slots(k,land): return false
 	if kind==4: return housing(v)<land
-	if kind in [5,6]: return v.stress==0 and v.pop<=land
+	if kind in [5,6,8]: return v.stress==0 and v.pop<=land
 	return kind==3
 
 func request(s,v:Dictionary,k:int,at:int,home:int=-1) -> int:
@@ -233,5 +233,6 @@ func request(s,v:Dictionary,k:int,at:int,home:int=-1) -> int:
 		if v.stress==0 and v.pop<=land:
 			if pop>=10 and c.barns==0:return 5
 			if pop>=18 and c.towers==0:return 6
+			if c.tier>=2 and c.shops<mini([0,0,2,6,18][c.tier],pop/32+floori(c.trade/5.)) and v.food>=12:return 8
 	if waiting.get(7,0)==0 and pop>=18 and can_expand(v,k):return 7
 	return 0
