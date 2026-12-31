@@ -447,12 +447,19 @@ func rebuild(sim) -> void:
 	_navy = sim.get("navy")
 	var villages = sim.get("villages")
 	_villages = villages if villages is Array else []
+	var first:=0 if full else _palette.size()
 	_palette.resize(_villages.size())
-	for k in _palette.size():
-		_palette[k] = _villages[k].get("color",Color.from_hsv(fposmod(0.06+0.618*k,1.0),0.76,0.94))
+	for k in range(first,_palette.size()):
+		_palette[k] = _villages[k].color if _villages[k].has("color") else Color.from_hsv(fposmod(0.06+0.618*k,1.0),0.76,0.94)
 	if full:
+		_bands.clear()
+		_next_bands.clear()
+		_band_scan=0
+		_fleet_due=0.
 		N = Globe.W
 		_stream = N>=512 and _distance>0.0
+		_last_population=sim.people.size()
+		if N>=1024 and sim.people.size()>=5000:_update_bands(sim.people)
 		_mills.clear()
 		_cell_mesh.resize(sim.objects.size())
 		_slot.resize(sim.objects.size())
@@ -581,12 +588,23 @@ func animate(sim, dt: float) -> void:
 		_sync_view()
 		_upload()
 	var time: float = sim.elapsed + sim._carry
-	if dt==0.0 and time==_last and tracked_id==_last_track:
+	var population:int=sim.people.size()
+	if dt==0.0 and population!=_last_population:
+		# A paused brush edit may add people without advancing the clock.
+		_clear_selection()
+		_bands.clear()
+		_next_bands.clear()
+		_band_scan=0
+	elif dt==0.0 and time==_last and tracked_id==_last_track:
 		if _navy==null or (_navy.ports.size()==_port_count and _navy.ships.size()==_ship_count):
 			return
+	_last_population=population
 	_last = time
 	# At orbital distance, keep settlement silhouettes and political
 	# markers. Individual sails and crews would occupy less than a pixel.
+	if _stream and _distance>210. and N>=1024 and population>=5000:
+		# Keep the location index current during long sessions in orbit.
+		_update_bands(sim.people)
 	if _stream and _distance>240.0:
 		_hulls.clear()
 		_poses.clear()
@@ -621,13 +639,14 @@ func animate(sim, dt: float) -> void:
 	else:
 		if not _poses.is_empty(): _poses.clear()
 		if _sampled: _clear_selection()
+		_batches[WALKER].visible_instance_count=0
 	if time >= _prune:
 		_prune = time + 1.0
 		for key in _poses.keys():
 			if _poses[key].stamp != time: _poses.erase(key)
 	if not _far and _birds: _flock(time)
 	if _navy != null: _fleet(sim,time,dt)
-	_flush(SAILS,COUNT)
+	_flush(SAILS,WALKER)
 
 # The crowd cache stores references only. It never adjusts simulation data.
 # People are admitted by angular distance and importance, then a deterministic
@@ -644,6 +663,54 @@ var _visible: Array[Dictionary] = []
 var _detailed_limit := 0
 var _touched := {}
 var _follow_ref: Dictionary = {}
+var _bands:={}
+var _next_bands:={}
+var _band_scan:=0
+var _nearby:=[]
+var _crowd_stamp:=0
+var _last_population:=-1
+
+# Rebuild a sparse directory in slices. Renderers only retain references
+# to residents, never change orders or add bookkeeping to save files.
+func _update_bands(people:Array):
+	var total:=people.size()
+	var end:=total if _bands.is_empty() else mini(total,_band_scan+256)
+	for n in range(_band_scan,end):
+		var p:Dictionary=people[n]
+		var sector:=(int(p.z)>>6)*(N>>6)+(int(p.x)>>6)
+		if not _next_bands.has(sector):_next_bands[sector]=[]
+		_next_bands[sector].append(p)
+	_band_scan=end
+	if _band_scan>=total:
+		_band_scan=0
+		_bands=_next_bands
+		_next_bands={}
+
+func _local_people():
+	_nearby.clear()
+	var margin:=_radius+32.
+	var rows:=N>>7
+	var cols:=N>>6
+	var a:=maxi(0,floori((_start.y-margin)/64.))
+	var b:=mini(rows-1,floori((_start.y+margin)/64.))
+	var across:=margin/maxf(.025,_lon_scale-margin/Globe.R)
+	var west:=floori((_start.x-across)/64.)
+	var east:=mini(west+cols-1,floori((_start.x+across)/64.))
+	for z in range(a,b+1):
+		for x in range(west,east+1):
+			var sector:=z*cols+(x&(cols-1))
+			if _bands.has(sector):_nearby.append_array(_bands[sector])
+
+func _tracked(people:Array)->Dictionary:
+	var lo:=0
+	var hi:=people.size()
+	while lo<hi:
+		var mid:=(lo+hi)>>1
+		var candidate:Dictionary=people[mid]
+		if candidate.id<tracked_id:lo=mid+1
+		elif candidate.id>tracked_id:hi=mid
+		else:return candidate if candidate.get("aboard",0)<=0 else {}
+	return {}
 
 func _clear_selection() -> void:
 	_sampled=false
@@ -654,18 +721,23 @@ func _clear_selection() -> void:
 	for bucket in _buckets: bucket.clear()
 
 func _people(sim, dt: float, time: float) -> void:
-	var pop: int = sim.people.size()
+	var people:Array=sim.people
+	var pop: int = people.size()
 	var rate:=6.0 if pop>=1200 else (11.0 if pop>=320 else 18.0)
 	if pop>=12000:rate=3.9 if pop>=24000 else 5.
 	var blend := 1.0 - exp(-rate*dt)
 	if pop < 320:
 		if _sampled: _clear_selection()
+		_batches[WALKER].visible_instance_count=0
 		_last_track=tracked_id
 		for p in sim.people:
 			_actor(sim,p,0,blend,time)
 		return
 	var distance := 23.0 if _distance<=0 else _distance
 	var grade := 0 if distance < 29.0 else (1 if distance < 68.0 else 2)
+	var indexed:=pop>=5000 and N>=1024
+	if indexed:
+		_update_bands(people)
 	var radius := minf(Globe.R*1.65,1.10*distance+7.0)
 	var shift := Vector2(wrapf(_focus.x-_start.x,-N*0.5,N*0.5)*_lon_scale,_focus.y-_start.y)
 	# Skip a scan frame budget only on a substantial camera jump.
@@ -678,13 +750,19 @@ func _people(sim, dt: float, time: float) -> void:
 		_radius=radius
 		_lon_scale=maxf(0.051,cos((_focus.y-Globe.MID_Z)*Globe.A))
 		_sampled=true
-		_follow_ref={}
+		_follow_ref=_tracked(people) if tracked_id>0 else {}
+		if indexed:_local_people()
 		for bucket in _buckets: bucket.clear()
-	var end := pop if jump else mini(pop,_scan+maxi(128,ceili(pop/12.0)))
+	var source:Array=_nearby if indexed else people
+	var count_all:=source.size()
+	var end := count_all if jump else mini(count_all,_scan+maxi(128,ceili(count_all/12.0)))
 	var reach := _radius*_radius
 	var half := N*0.5
-	for idx in range(_scan,end):
-		var member:Dictionary = sim.people[idx]
+	# Bound the first frame of a jump into an exceptionally dense city.
+	# Subsequent slices reassess all candidates at full resolution.
+	var jump_stride:=maxi(1,count_all/1500) if jump else 1
+	for idx in range(_scan,end,jump_stride):
+		var member:Dictionary = source[idx]
 		var dz: float = member.z-_start.y
 		if absf(dz)>_radius or member.get("aboard",0)>0: continue
 		if tracked_id>0 and member.id==tracked_id:
@@ -699,7 +777,7 @@ func _people(sim, dt: float, time: float) -> void:
 		if rank==1 and member.job in ["soldier","mission"]: rank=0
 		_buckets[rank].append(member)
 	_scan=end
-	if _scan>=pop:
+	if _scan>=count_all:
 		_scan=0
 		_visible.clear()
 		_touched.clear()
@@ -717,20 +795,40 @@ func _people(sim, dt: float, time: float) -> void:
 			for q in count:
 				var p: Dictionary = bucket[(q*bucket.size())/count]
 				if _touched.has(p.id): continue
+				if indexed and not sim is Dictionary:
+					if p.clan>=0:
+						if not sim.members[p.clan].has(p.id):continue
+					elif not sim._nomads[p.id%20].has(p.id):continue
 				_touched[p.id]=true
 				_visible.append(p)
 				slots-=1
 		_detailed_limit=mini(_visible.size(),[258,129,0][grade])
-	for idx in _visible.size():
+	# Detailed actors (and any tracked resident) animate every frame. The
+	# point-sized crowd retains its GPU slots and refreshes in four waves.
+	var points:=_batches[WALKER]
+	var start:=maxi(_detailed_limit,int(not _follow_ref.is_empty()))
+	var crowd:=maxi(0,_visible.size()-start)
+	if crowd>points.instance_count:
+		points.instance_count=maxi(16,nearest_po2(crowd))
+		for j in points.instance_count:points.set_instance_color(j,Color.WHITE)
+		jump=true
+	var previous:=points.visible_instance_count
+	points.visible_instance_count=crowd
+	_crowd_stamp+=1
+	for idx in mini(start,_visible.size()):
 		var p := _visible[idx]
-		if idx<_detailed_limit or p.id==tracked_id:
-			_actor(sim,p,0,blend,time)
-		elif p.get("aboard",0)<=0:
-			var cell:=posmod(roundi(p.x),N)+clampi(roundi(p.z),0,Globe.H-1)*N
-			var pos:=Vector3(p.x,maxf(Globe.SEA,Globe.surface(sim.elevation[cell],cell)),p.z)
-			var root := Globe.wrap_transform(Transform3D(Basis.IDENTITY,pos))
-			_groups[WALKER].append(root)
-			_tints[WALKER].append(_color(p.clan))
+		_actor(sim,p,0,blend,time)
+	var phase:=0 if jump else _crowd_stamp&3
+	for j in crowd:
+		if not jump and j<previous and (j&3)!=phase:continue
+		var p:=_visible[start+j]
+		if p.get("aboard",0)>0:
+			points.set_instance_transform(j,Transform3D(Basis.IDENTITY,Vector3.ZERO))
+			continue
+		var cell:=posmod(roundi(p.x),N)+clampi(roundi(p.z),0,Globe.H-1)*N
+		var pos:=Vector3(p.x,maxf(Globe.SEA,Globe.surface(sim.elevation[cell],cell)),p.z)
+		points.set_instance_transform(j,Globe.wrap_transform(Transform3D(Basis.IDENTITY,pos)))
+		points.set_instance_custom_data(j,_color(p.clan))
 
 func _actor(sim, data: Dictionary, kind: int, blend: float, time: float) -> void:
 	var id: int = data.id if kind==0 else -data.id-1
@@ -847,14 +945,29 @@ func ship_position(id: int) -> Vector3:
 	if not _hulls.has(id): return Vector3.ZERO
 	return _hulls[id].marker
 
+var _fleet_due:=0.
+var _port_sites:=PackedInt32Array()
+var _fleet_origin:=Vector2.ZERO
+var _fleet_range:=-1.
+
 func _fleet(sim, time: float, dt: float) -> void:
 	_fleet_frame+=1
-	_port_count=_navy.ports.size()
+	var ports:Dictionary=_navy.ports
+	var reach:=_distance*1.15+22.
+	if time>=_fleet_due or ports.size()!=_port_count or absf(_fleet_range-reach)>9. or _fleet_origin.distance_squared_to(_focus)>100.:
+		_fleet_due=time+1.2
+		_fleet_range=reach
+		_fleet_origin=_focus
+		_port_sites.clear()
+		for i in ports:
+			if not _stream or absf((i/N)-_focus.y)<=reach:_port_sites.append(i)
+	_port_count=ports.size()
 	_ship_count=_navy.ships.size()
-	for i in _navy.ports:
+	for i in _port_sites:
 		if _stream and not _loaded.has(_sector(i)): continue
-		_dock(i,_navy.ports[i],sim)
+		if ports.has(i):_dock(i,ports[i],sim)
 	for ship in _navy.ships:
+		if _stream and absf(ship.z-_focus.y)>reach:continue
 		var cell := posmod(roundi(ship.x),N)+clampi(roundi(ship.z),0,Globe.H-1)*N
 		if _stream and not _loaded.has(_sector(cell)): continue
 		var kind := Fleet.KINDS.find(ship.kind)
@@ -871,6 +984,7 @@ func _fleet(sim, time: float, dt: float) -> void:
 		if not _hulls.has(id):
 			_hulls[id] = {"point":target,"yaw":yaw,"stamp":time,"marker":Vector3.ZERO}
 		var rec: Dictionary = _hulls[id]
+		rec.ship=ship
 		var offset: Vector2 = target-rec.point
 		offset.x = wrapf(offset.x,-N*0.5,N*0.5)
 		if offset.length_squared()>3.0 or dt<=0 and time!=rec.stamp:

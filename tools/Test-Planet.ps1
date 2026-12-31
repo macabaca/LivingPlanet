@@ -29,7 +29,7 @@ function Invoke-PlanetTest {
     }
 }
 Invoke-PlanetTest 'import'
-foreach ($name in @('settlement_rules','demography_limits','demography_islands','overload_limits','frontier','sea_lanes','governance_tests','demography_growth','scale_v3_save','atlas_runs','archive_layers','parallel_sim_contract')) {
+foreach ($name in @('settlement_rules','demography_limits','demography_islands','overload_limits','frontier','sea_lanes','governance_tests','demography_growth','scale_v3_save','atlas_runs','archive_layers','parallel_sim_contract','parallel_routes','economy_contract')) {
     Invoke-PlanetTest $name
 }
 if ($Extended) {
@@ -38,7 +38,7 @@ if ($Extended) {
     }
 }
 if ($Desktop) {
-    foreach ($name in @('streaming_controls','peaks_check','earth_check','atlas_ui_verify','fleet_ui_verify','empire_ui_view','globe_empire')) {
+    foreach ($name in @('streaming_controls','clock_controls','render_borders','peaks_check','earth_check','atlas_ui_verify','fleet_ui_verify','empire_ui_view','globe_empire')) {
         Invoke-PlanetTest $name -WithDisplay
     }
 }

@@ -9,11 +9,13 @@ var prepared
 var index_bits=8
 var region=ShaderMaterial.new()
 var province_stamp=-1
-var next_upload:=0
 var focused_state=-1
 var chart=false
 var province_enabled=false
-var country_tex:ImageTexture
+var country_tex:Texture2DArray
+var country_side:=128
+var country_columns:=1
+var country_dirty:={}
 var territory_image:Image
 var climate_tex:ImageTexture
 var tiles_tex:ImageTexture
@@ -100,7 +102,21 @@ func configure(pack):
 	G.raster=cells
 	province_stamp=-1
 	territory_image=Image.create(N,H,false,Image.FORMAT_RGBA8)
-	country_tex=ImageTexture.create_from_image(territory_image)
+	# Up to 128 independently updatable texture layers. Changing a single
+	# frontier on a 4096 x 2048 globe uploads 256 KiB instead of 32 MiB.
+	country_side=mini(H,maxi(128,N>>4))
+	country_columns=N/country_side
+	var rows:int=H/country_side
+	var empty:=Image.create(country_side,country_side,false,Image.FORMAT_RGBA8)
+	var layers:Array[Image]=[]
+	layers.resize(country_columns*rows)
+	layers.fill(empty)
+	country_tex=Texture2DArray.new()
+	country_tex.create_from_images(layers)
+	country_dirty.clear()
+	var layout_size:=Vector2(country_columns,rows)
+	region.set_shader_parameter("state_grid",layout_size)
+	mat.set_shader_parameter("state_grid",layout_size)
 	region.set_shader_parameter("states",country_tex)
 	mat.set_shader_parameter("states",country_tex)
 	mat.set_shader_parameter("tiled",pack.tiled)
@@ -290,6 +306,7 @@ func _political_pixel(sim,i:int,k:int)->bool:
 	var old:=territory_image.get_pixel(i%N,i>>index_bits)
 	if absf(old.a-tint.a)<.004 and absf(old.r-tint.r)<.004 and absf(old.g-tint.g)<.004 and absf(old.b-tint.b)<.004:return false
 	territory_image.set_pixel(i%N,i>>index_bits,tint)
+	country_dirty[(i%N)/country_side+((i>>index_bits)/country_side)*country_columns]=true
 	return true
 
 func borders(sim,enabled:bool,distance:float,k:int=-1):
@@ -304,11 +321,12 @@ func borders(sim,enabled:bool,distance:float,k:int=-1):
 	if province_stamp>=0 and not changed and sim.changed_borders.is_empty():
 		province_stamp=sim.border_rev
 		return
-	if province_stamp>=0 and not changed and Time.get_ticks_msec()<next_upload:return
 	var upload:=changed
 	region.set_shader_parameter("solo",k>=0)
 	mat.set_shader_parameter("solo",k>=0)
 	if province_stamp<0 or (not sim.changed_borders.is_empty() and sim.changed_borders[0]==-1):
+		if province_stamp>=0:
+			for layer in country_tex.get_layers():country_dirty[layer]=true
 		territory_image.fill(Color.TRANSPARENT)
 		for i in sim._claimed:_political_pixel(sim,i,k)
 		upload=true
@@ -323,8 +341,10 @@ func borders(sim,enabled:bool,distance:float,k:int=-1):
 	province_stamp=sim.border_rev
 	sim.changed_borders.clear()
 	if upload:
-		country_tex.update(territory_image)
-		next_upload=Time.get_ticks_msec()+(210 if N>=4096 else (90 if N>=2048 else 0))
+		for layer:int in country_dirty:
+			var area:=Rect2i((layer%country_columns)*country_side,(layer/country_columns)*country_side,country_side,country_side)
+			country_tex.update_layer(territory_image.get_region(area),layer)
+		country_dirty.clear()
 
 func pick(cam: Camera3D, cursor: Vector2, sim)->int:
 	var origin=cam.project_ray_origin(cursor)

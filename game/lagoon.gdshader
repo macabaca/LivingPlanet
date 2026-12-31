@@ -6,7 +6,8 @@ uniform sampler2D habitat : filter_nearest, repeat_enable;
 uniform sampler2D tiles : filter_linear, repeat_enable;
 uniform sampler2D drainage : filter_nearest, repeat_enable;
 uniform bool flowing;
-uniform sampler2D states : source_color, filter_nearest, repeat_enable;
+uniform sampler2DArray states : source_color, filter_nearest, repeat_disable;
+uniform vec2 state_grid;
 uniform sampler2D metric : source_color, filter_nearest, repeat_enable;
 uniform bool tiled;
 uniform bool chart;
@@ -77,6 +78,11 @@ float level_at(vec2 uv){
 	return round(texture(relief,uv).r*10.-3.);
 }
 
+vec4 flag_at(vec2 uv){
+	vec2 tile=fract(uv)*state_grid;
+	return texture(states,vec3(fract(tile),floor(tile.y)*state_grid.x+floor(tile.x)));
+}
+
 vec3 continent(vec2 uv,vec2 dx,float h,vec3 normal) {
 	const vec3 tones[12]=vec3[12](
 		vec3(.69,.76,.37),vec3(.96,.83,.57),vec3(.63,.79,.35),vec3(.41,.69,.31),
@@ -108,12 +114,12 @@ vec3 continent(vec2 uv,vec2 dx,float h,vec3 normal) {
 	float shade_side=max(0.,.5*(w.r+n.r)-.1*(h+3.));
 	c*=clamp(shade-.28*orbit*shade_side,.52,1.14)+grain*.024;
 	if(political){
-		vec4 a=texture(states,uv);
+		vec4 a=flag_at(uv);
 		if(solo && abs(a.a-.5)>.1){
 			c=mix(c,dot(c,vec3(.23,.65,.12))*vec3(.78,.96,1.),.78)*.68;
 		} else if(a.a>.01) {
-			float edge=max(max(length(texture(states,uv+x)-a),length(texture(states,uv-x)-a)),
-				max(length(texture(states,uv+y)-a),length(texture(states,uv-y)-a)));
+			float edge=max(max(length(flag_at(uv+x)-a),length(flag_at(uv-x)-a)),
+				max(length(flag_at(uv+y)-a),length(flag_at(uv-y)-a)));
 			c=mix(c,a.rgb,solo?.78:.56);
 			c=mix(c,solo?vec3(1.,.85,.38):a.rgb*1.14+.05,step(.04,edge)*(solo?.94:.62));
 		}

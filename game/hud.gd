@@ -100,20 +100,22 @@ func refresh(world, selected: String, brush: int, rate: float, hovered: int, sil
 	state_count = 0
 	free_people = sim.people.size()
 	# Only four nations are displayed. Keep a bounded ranking in one pass.
-	for i in sim.villages.size():
-		var pop: int = sim.villages[i].pop
+	var countries:Array=sim.villages
+	var cutoff:=0
+	for i in countries.size():
+		var pop: int = countries[i].pop
 		if pop <= 0:
 			continue
 		state_count += 1
 		free_people -= pop
+		if pop<=cutoff:continue
 		var index := leaders.size()
-		if index == QUICK_SLOTS and sim.villages[leaders[-1]].pop >= pop:
-			continue
-		while index > 0 and sim.villages[leaders[index-1]].pop < pop:
+		while index > 0 and countries[leaders[index-1]].pop < pop:
 			index -= 1
 		leaders.insert(index,i)
 		if leaders.size() > QUICK_SLOTS:
 			leaders.pop_back()
+		if leaders.size()==QUICK_SLOTS:cutoff=countries[leaders[-1]].pop
 	targets["nomad"].visible=free_people>0
 	for i in QUICK_SLOTS:
 		targets["rank%d"%i].visible = i < leaders.size()

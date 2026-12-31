@@ -15,6 +15,15 @@ var realm_buttons={}
 var nations=[]
 var next_rank=0.
 var ranked_world=null
+var _anchors:=PackedVector3Array()
+var _visible:=PackedInt32Array()
+var _pixels:=PackedVector2Array()
+var _previous:=Transform3D()
+var _overlay_due:=0.
+var _overlay_state:=0
+var _last_total:=-1
+var _last_seed:=-1
+var _painted_effects:=false
 const VOYAGE={"explore":Color("74eeda"),"trade":TRADE,"settle":Color("b6ec6c"),"war":CONFLICT}
 var effects=[]
 var style=StyleBoxFlat.new()
@@ -43,7 +52,50 @@ func feedback(cell:int,action:String):
 func update_overlay(dt:float):
 	clock+=dt
 	while effects.size()>0 and clock-effects.front()[2]>1.2: effects.pop_front()
+	if not visible:return
+	var state:int=game.realm_id*8+int(game.routes)*4+int(game.borders)*2+int(game.tool=="inspect")
+	var pose:Transform3D=game.cam.transform
+	var countries:int=game.sim.villages.size()
+	# Labels and distant diplomatic arcs can reuse CanvasItem commands
+	# between updates. Input, moving cameras and tracking stay frame-accurate.
+	var static_view:bool=game.tool=="inspect" and game.follow_id==0 and game.realm_id<0 and effects.is_empty()
+	if static_view and not _painted_effects and pose.is_equal_approx(_previous) and state==_overlay_state and _last_total==countries and clock<_overlay_due:return
+	_painted_effects=not static_view
+	_overlay_state=state
+	_previous=pose
+	_last_total=countries
+	_overlay_due=clock+(.075 if game.routes and game.cam.distance<240. else .16)
 	queue_redraw()
+
+func _prepare_labels(sim,cam):
+	var countries:Array=sim.villages
+	if clock>=next_rank or ranked_world!=sim or _last_seed!=sim.seed_value or _anchors.size()!=countries.size():
+		ranked_world=sim
+		_last_seed=sim.seed_value
+		next_rank=clock+.48
+		_anchors.resize(countries.size())
+		_pixels.resize(countries.size())
+		var order:=PackedInt64Array()
+		for k in countries.size():
+			var v:Dictionary=countries[k]
+			if v.pop<=0 or v.center<0:continue
+			_anchors[k]=ground(v.center)
+			order.append((-int(v.pop)<<32)+k)
+		order.sort()
+		nations.clear()
+		for code in order:nations.append(code&0xffffffff)
+	_visible.clear()
+	var bounds:=Rect2(Vector2.ZERO,size).grow(16.)
+	var eye:Vector3=cam.global_position
+	var look:Vector3=cam.global_transform.basis.z
+	for k in nations:
+		var base:=_anchors[k]
+		var offset:=eye-base
+		if base.dot(offset)<=2. or look.dot(offset)<=0.:continue
+		var p:Vector2=cam.unproject_position(base)
+		if not bounds.has_point(p):continue
+		_pixels[k]=p
+		_visible.append(k)
 
 func marker_at(p:Vector2)->int:
 	for rec in markers:
@@ -72,13 +124,7 @@ func _draw():
 		_holdings(sim,cam,game.realm_id)
 	elif cam.distance>=31. and game.tool=="inspect" and game.follow_id==0:
 		used.clear()
-		if clock>=next_rank or ranked_world!=sim or (nations.is_empty() and game.hud.state_count>0):
-			ranked_world=sim
-			next_rank=clock+.5
-			nations.clear()
-			for k in sim.villages.size():
-				if sim.villages[k].pop>0:nations.append(k)
-			nations.sort_custom(func(a,b):return sim.villages[a].pop>sim.villages[b].pop)
+		if game.routes or game.borders:_prepare_labels(sim,cam)
 		if game.routes:
 			_links(sim,cam)
 			_sea_traffic(sim,cam)
@@ -148,18 +194,21 @@ func _labels(sim,cam):
 	var sites:=PackedVector2Array()
 	var colors:=PackedColorArray()
 	var points:={}
-	for k in nations:
-		if k>=sim.villages.size(): continue
+	for k in _visible:
 		var v:Dictionary=sim.villages[k]
 		if v.pop<=0 or v.center<0: continue
-		var base=ground(v.center)
-		if not _front(base): continue
-		var origin:Vector2=cam.unproject_position(base)
+		var origin:Vector2=_pixels[k]
 		if not Rect2(4,4,size.x-8,size.y-8).has_point(origin): continue
 		var tint:Color=v.color
 		if used.size()>=limit:
 			var bin:=Vector2i(origin/9.)
-			if points.has(bin) or used.any(func(box):return box.has_point(origin)): continue
+			if points.has(bin):continue
+			var covered:=false
+			for r in used:
+				if r.has_point(origin):
+					covered=true
+					break
+			if covered:continue
 			points[bin]=true
 			sites.append(origin-Vector2(1.9,0.))
 			sites.append(origin+Vector2(1.9,0.))
@@ -254,8 +303,10 @@ func _course(ship:Dictionary,cam):
 func _sea_traffic(sim,cam):
 	if cam.distance>240.:return
 	var bounds=Rect2(Vector2.ZERO,size)
-	for ship in sim.navy.ships:
-		var point:Vector3=game.ship_pos(ship)
+	for item in game.models._hulls.values():
+		if not item.has("ship"):continue
+		var ship:Dictionary=item.ship
+		var point:Vector3=item.marker
 		if not _front(point) or cam.is_position_behind(point):continue
 		var at:Vector2=cam.unproject_position(point)
 		if not bounds.has_point(at):continue
@@ -271,7 +322,7 @@ func _sea_traffic(sim,cam):
 func _links(sim,cam):
 	var shown={}
 	var lines=0
-	for k in nations:
+	for k in _visible:
 		if lines>=26:break
 		if k>=sim.villages.size(): continue
 		var v=sim.villages[k]
@@ -284,12 +335,10 @@ func _links(sim,cam):
 				shown[code]=true
 				var dest=sim.villages[other]
 				if dest.pop<=0 or dest.center<0: continue
-				var start=ground(v.center)
-				var end=ground(dest.center)
+				var start:=_anchors[k]
+				var end:=_anchors[other]
 				if not _front(start) or not _front(end): continue
 				if cam.is_position_behind(start) or cam.is_position_behind(end):continue
-				var rect=Rect2(Vector2.ZERO,size).grow(16.)
-				if not rect.has_point(cam.unproject_position(start)) and not rect.has_point(cam.unproject_position(end)):continue
 				lines+=1
 				var line=PackedVector2Array()
 				var a=start.normalized()
