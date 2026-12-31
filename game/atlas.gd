@@ -11,6 +11,7 @@ const CREAM=Color("fff6de")
 const INK=Color("092e41ef")
 var game
 var markers=[]
+var realm_buttons={}
 var nations=[]
 var next_rank=0.
 var ranked_world=null
@@ -66,7 +67,10 @@ func _draw():
 	var sim=game.sim
 	var cam=game.cam
 	markers.clear()
-	if cam.distance>=31. and game.tool=="inspect" and game.follow_id==0:
+	realm_buttons.clear()
+	if game.realm_id>=0 and game.tool=="inspect" and game.follow_id==0:
+		_holdings(sim,cam,game.realm_id)
+	elif cam.distance>=31. and game.tool=="inspect" and game.follow_id==0:
 		used.clear()
 		if clock>=next_rank or ranked_world!=sim or (nations.is_empty() and game.hud.state_count>0):
 			ranked_world=sim
@@ -223,7 +227,7 @@ func _course(ship:Dictionary,cam):
 			var color=Color(tint,.26 if passed else .9)
 			draw_line(prev,pixel,Color(INK,.55),3.,true)
 			draw_line(prev,pixel,color,1.5,true)
-			if i%2==1:draw_circle(pixel,2.8,color,true,-1,true)
+			if cam.distance<70. and i%2==1:draw_circle(pixel,2.8,color,true,-1,true)
 		prev=pixel
 
 func _sea_traffic(sim,cam):
@@ -290,4 +294,54 @@ func _links(sim,cam):
 					for signum in [-1,1]:
 						var dir=Vector2(signum*5.,5.)
 						draw_line(cross-dir,cross+dir,CREAM,2.5,true)
+
+func _holdings(sim,cam,k:int):
+	var state:Dictionary=sim.villages[k]
+	var lands:Array=game.country_lands()
+	if lands.is_empty():return
+	var page:=maxi(0,lands.find(game.realm_cell))
+	var home:int=lands[page]
+	var font=game.hud.bold
+	var z:=maxf(487.,size.x*.5-274.)
+	var panel=Rect2(Vector2(z,96),Vector2(548,62))
+	if cam.distance>24.:
+		# The larger hollow markers denote one seat per connected landmass.
+		# Ring the capital in gold. The other hubs are small filled dots.
+		var seats:={}
+		for seat in lands:seats[seat]=true
+		for i in state.hubs:
+			var w=ground(i)
+			if not _front(w) or cam.is_position_behind(w):continue
+			var point:Vector2=cam.unproject_position(w)
+			if not Rect2(Vector2.ZERO,size).has_point(point) or panel.has_point(point):continue
+			var radius:=8. if i==home or i==state.center else (5.8 if seats.has(i) else 3.1)
+			var edge=Color("ffcf6c") if i==state.center else CREAM
+			draw_circle(point,radius+1.4,INK,true,-1,true)
+			draw_circle(point,radius,edge,true,-1,true)
+			if seats.has(i):
+				draw_circle(point,radius-1.7,INK,true,-1,true)
+				draw_circle(point,radius-3.3,state.color,true,-1,true)
+			if i==home:
+				draw_arc(point,12.+sin(clock*3.)*1.5,0.,TAU,28,edge,1.8,true)
+			realm_buttons["hub%d"%i]=Rect2(point-Vector2(8,8),Vector2(16,16))
+		if game.routes:
+			for ship in sim.navy.ships:
+				if ship.clan==k and not ship.boarding:_course(ship,cam)
+	draw_style_box(style,panel)
+	Crest.paint(self,k,state.color,panel.position+Vector2(29,31),38.)
+	var left=panel.position+Vector2(56,25)
+	draw_string(font,left,"%s   ·   %d 人    %d 座聚落"%[state.name,state.pop,state.towns],HORIZONTAL_ALIGNMENT_LEFT,278,18,CREAM)
+	draw_string(game.hud.normal,left+Vector2(0,23),"金环为首都，点击聚落可前往",HORIZONTAL_ALIGNMENT_LEFT,260,15,Color("abd4d7"))
+	realm_buttons["nation%d"%k]=Rect2(panel.position,Vector2(300,62))
+	var p=panel.position+Vector2(321,31)
+	for n in 2:
+		var center=p+Vector2(n*126,0)
+		var signum=2.*n-1.
+		draw_circle(center,17.,Color("315861"),true,-1,true)
+		draw_polyline(PackedVector2Array([center+Vector2(-3.*signum,-6.),center+Vector2(3.*signum,0.),center+Vector2(-3.*signum,6.)]),CREAM,2.,true)
+		realm_buttons["previous_land" if n==0 else "next_land"]=Rect2(center-Vector2(18,18),Vector2(36,36))
+	draw_string(game.hud.normal,p+Vector2(18,-2),"陆块",HORIZONTAL_ALIGNMENT_CENTER,90,14,Color("abd4d7"))
+	draw_string(font,p+Vector2(18,18),"%d / %d"%[page+1,lands.size()],HORIZONTAL_ALIGNMENT_CENTER,90,16,CREAM)
+	draw_string(font,p+Vector2(157,6),"退出 G",HORIZONTAL_ALIGNMENT_LEFT,68,16,TRADE)
+	realm_buttons["focus_country"]=Rect2(p+Vector2(149,-24),Vector2(74,48))
 
