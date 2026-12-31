@@ -6,7 +6,21 @@ const VESSEL_NAMES={"explore":"探索船","trade":"商船","settle":"移民船",
 const SHIP_ID=-1000000000
 const SHORTCUTS={KEY_G:"focus_country",KEY_PAGEUP:"previous_land",KEY_PAGEDOWN:"next_land",KEY_F:"fleet",KEY_B:"borders",KEY_V:"routes",KEY_N:"nations",KEY_SPACE:"pause",KEY_TAB:"speed",KEY_HOME:"home",KEY_BRACKETLEFT:"smaller",KEY_BRACKETRIGHT:"larger",KEY_F1:"help",KEY_F5:"save",KEY_F9:"read",KEY_F11:"fullscreen",KEY_L:"history",KEY_M:"mute",KEY_H:"hide"}
 var save_path="user://planet.sav"
-var sim=preload("res://sim.gd").new()
+# Between presenting the scene and reading the next world state the
+# simulation exclusively owns the model. Fence on access, including input
+# delivered before _process, the save dialog, and external test clients.
+var _sim_task:=-1
+var _scheduled:=0.
+var _backlog:=0.
+var _clock_usec:=0
+var sim=preload("res://sim.gd").new():
+	get:
+		if _sim_task!=-1:_join_sim()
+		return sim
+	set(value):
+		_join_sim()
+		sim=value
+		_reset_clock()
 var land=preload("res://island.gd").new()
 var models=preload("res://models.gd").new()
 var hud=preload("res://hud.gd").new()
@@ -25,7 +39,12 @@ var hover=-1
 var follow_id=0
 var tool="inspect"
 var radius=1
-var speed=1.
+var speed=1.:
+	set(value):
+		if speed!=value:
+			_join_sim()
+			_reset_clock()
+		speed=value
 var resume_speed=1.
 var history=[]
 var muted=false
@@ -64,6 +83,7 @@ func _ready():
 	DisplayServer.window_set_min_size(Vector2i(1024,640))
 	get_tree().auto_accept_quit=false
 	Engine.max_fps=90
+	RenderingServer.frame_pre_draw.connect(_launch_sim)
 	for node in [land,models,cam,hud,panels,creator,music,sfx]:
 		add_child(node)
 	atlas.game=self
@@ -85,6 +105,8 @@ func _ready():
 
 func finish():
 	if closing: return
+	_join_sim()
+	_reset_clock()
 	closing=true
 	if generation_job:generation_job.cancel()
 	music.stop()
@@ -97,6 +119,7 @@ func finish():
 	get_tree().quit()
 
 func _exit_tree():
+	_join_sim()
 	if water_job and water_job.is_started(): water_job.wait_to_finish()
 	stop_generation()
 	music.stop()
@@ -390,6 +413,54 @@ func sync_view(dt:float):
 	models.animate(sim,dt)
 	land.advance(dt)
 
+func _reset_clock():
+	_clock_usec=0
+	_backlog=0.
+	_scheduled=0.
+
+func _join_sim():
+	if _sim_task==-1:return
+	WorkerThreadPool.wait_for_task_completion(_sim_task)
+	_sim_task=-1
+
+func _launch_sim():
+	# All scene and canvas reads for this frame have finished. Submit
+	# simulation work while the renderer processes the current frame.
+	if _scheduled<=0. or _sim_task!=-1:return
+	var duration:=_scheduled
+	_scheduled=0.
+	_sim_task=WorkerThreadPool.add_task(sim.step.bind(duration),true,"Fixed world steps")
+
+func _advance_clock(delta:float)->float:
+	_join_sim()
+	# A minimized or headless window may not have drawn the last frame.
+	if _scheduled>0.:
+		sim.step(_scheduled)
+		_scheduled=0.
+	if sim.elapsed>=next_sample:sample()
+	if speed<=0.:return 0.
+	var now:=Time.get_ticks_usec()
+	var dt:=minf(.15,delta if _clock_usec==0 else (now-_clock_usec)*.000001)
+	_clock_usec=now
+	# Carry short stalls across frames instead of dropping every fraction
+	# above one tick. Bound catch-up after a breakpoint or a suspended PC.
+	_backlog=minf(.75,_backlog+dt*speed)
+	var heavy:bool=sim.people.size()>=4500
+	# Usually run at most one step per presentation. Otherwise one slow
+	# frame can make the next one run twice the work, causing long bursts
+	# of alternating idle and expensive frames. A full extra tick of debt
+	# unlocks two steps for displays that cannot sustain 50 Hz.
+	var allowance:=.3 if sim.people.size()>=1500 else .75
+	if heavy:allowance=.2 if _backlog+sim._carry>=.30 else .1
+	var duration:=minf(_backlog,allowance)
+	_backlog-=duration
+	if heavy and sim.parallel_enabled and DisplayServer.get_name()!="headless" and duration+sim._carry>=.099999:
+		_scheduled=duration
+	else:
+		sim.step(duration)
+		if sim.elapsed>=next_sample:sample()
+	return duration
+
 func _process(delta):
 	if closing:return
 	if previewing:
@@ -404,13 +475,7 @@ func _process(delta):
 	if active:
 		pan=Vector2(int(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_E))-int(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_Q)),int(Input.is_key_pressed(KEY_S))-int(Input.is_key_pressed(KEY_W))).normalized()
 	if pan!=Vector2.ZERO: stop_tracking()
-	# Keep the camera and input responsive on a saturated planet. All
-	# simulation steps are still fixed at 100 ms, even at high speed.
-	var limit=.1 if sim.people.size()>=4500 else (.2 if sim.people.size()>=1500 else .75)
-	var dt=minf(minf(delta,.15)*speed,limit)
-	if dt>0.:
-		sim.step(dt)
-		if sim.elapsed>=next_sample: sample()
+	var dt:=_advance_clock(delta)
 	sync_view(dt)
 	if follow_id!=0: track()
 	cam.tick(delta,pan)
@@ -429,6 +494,8 @@ func refresh():
 	ui_timer=.1
 
 func show_page(key:String):
+	_join_sim()
+	_reset_clock()
 	page=key
 	painting=false
 	drag_button=0
@@ -823,6 +890,8 @@ func apply_water(data):
 	land.streams(sim)
 
 func save_game():
+	_join_sim()
+	_clock_usec=0
 	flush_water()
 	sim.navy.refresh_map(sim)
 	var content={"format":5,"borders":borders,"routes":routes,"world":sim.dump(false),"history":history,"focus":cam.focus,"distance":cam.distance,"tilt":cam.tilt,"speed":speed}

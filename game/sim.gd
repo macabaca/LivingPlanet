@@ -546,9 +546,6 @@ func _rebuild_claims() -> void:
 	var dirty := {}
 	for k in _pending:
 		var v: Dictionary = villages[k]
-		for cell in _regions.get(k,[]):
-			_influence[cell].erase(k)
-			dirty[cell]=true
 		var targets := {}
 		if v.pop>0:
 			var radius := 5 + mini(3,floori(v.pop/maxf(1,v.towns)/8.0))
@@ -560,11 +557,20 @@ func _rebuild_claims() -> void:
 					var i: int = cells[id]
 					if distances[id] < targets.get(i,1000): targets[i] = distances[id]
 			for i in v.assets: targets[i] = -1
+		# A change in radius often affects only the outer ring. Keep the
+		# interior rankings intact instead of withdrawing an entire country.
+		for cell in _regions.get(k,[]):
+			if not targets.has(cell):
+				_influence[cell].erase(k)
+				dirty[cell]=true
 		_regions[k] = targets.keys()
 		for cell in targets:
 			if not _influence.has(cell): _influence[cell]={}
-			_influence[cell][k] = targets[cell]
+			var claims:Dictionary=_influence[cell]
+			if _borders_dirty and claims.get(k,1000)==targets[cell]:continue
+			claims[k]=targets[cell]
 			dirty[cell]=true
+	var changed:=PackedInt32Array()
 	for cell in dirty:
 		var winner := -1
 		var best := 999
@@ -573,6 +579,8 @@ func _rebuild_claims() -> void:
 			if distance<best or (distance==best and k<winner):
 				winner=k
 				best=distance
+		if winner!=territory[cell]:changed.append(cell)
+		elif _borders_dirty:continue
 		_population.transfer(self,cell,territory[cell],winner)
 		territory[cell]=winner
 		if winner>=0: _claimed[cell]=true
@@ -580,10 +588,10 @@ func _rebuild_claims() -> void:
 			_claimed.erase(cell)
 			_influence.erase(cell)
 	if changed_borders.is_empty() or changed_borders[0] != -1:
-		if changed_borders.size() + dirty.size() > 20000:
+		if changed_borders.size() + changed.size() > 20000:
 			changed_borders = PackedInt32Array([-1])
 		else:
-			changed_borders.append_array(PackedInt32Array(dirty.keys()))
+			changed_borders.append_array(changed)
 	_pending.clear()
 	_borders_dirty = false
 	border_rev += 1
@@ -680,20 +688,27 @@ func water_changed(i:int) -> void:
 	if territory[i]>=0: _population.transfer(self,i,territory[i],territory[i])
 
 func _crop_rate(i: int, season: int) -> int:
-	if geo.is_empty(): return [10,13,9,5][season]
 	if _harvest_rates.has(i): return _harvest_rates[i][season]
+	if geo.is_empty():
+		_harvest_rates[i]=Vector4i(10,13,9,5)
+		return _harvest_rates[i][season]
 	var wet: float = geo.moisture[i]
-	for near in _neighbors(i):
-		if is_river(near):
-			wet = maxf(wet,0.85)
-			break
-	var amplitude := absf(floorf(float(i)/SIZE) - (ROWS - 1)*0.5) * 2.0 / (ROWS - 1)
-	var rates:=Vector4i()
-	for quarter in 4:
-		var regional := (quarter + 2) % 4 if i >= CELLS / 2 else quarter
-		var temperature: float = geo.temperature[i] + [0.0,14.0,0.0,-14.0][regional] * amplitude
-		var warmth := clampf(1.25 - absf(temperature - 21.0) / 23.0,0.1,1.0)
-		rates[quarter]=maxi(1,roundi((3 + 14 * wet) * warmth))
+	if wet<.85:
+		var streams:PackedInt32Array=geo.rivers
+		var lo:=i&~(SIZE-1)
+		var west:=lo+((i-1)&(SIZE-1))
+		var east:=lo+((i+1)&(SIZE-1))
+		if (streams[west]>=0 and _dry(west)) or (streams[east]>=0 and _dry(east)) or (i>=SIZE and streams[i-SIZE]>=0 and _dry(i-SIZE)) or (i<CELLS-SIZE and streams[i+SIZE]>=0 and _dry(i+SIZE)):
+			wet=.85
+	# Both equinoxes share a temperature; northern and southern summers swap.
+	var amplitude := absf(float(i/SIZE) - (ROWS - 1)*0.5) * 2.0 / (ROWS - 1)
+	var delta:=(14. if i<CELLS/2 else -14.)*amplitude
+	var t:float=geo.temperature[i]
+	var potential:=3+14*wet
+	var common:=maxi(1,roundi(potential*clampf(1.25-absf(t-21.)/23.,.1,1.)))
+	var summer:=maxi(1,roundi(potential*clampf(1.25-absf(t+delta-21.)/23.,.1,1.)))
+	var winter:=maxi(1,roundi(potential*clampf(1.25-absf(t-delta-21.)/23.,.1,1.)))
+	var rates:=Vector4i(common,summer,common,winter)
 	_harvest_rates[i]=rates
 	return rates[season]
 
@@ -762,6 +777,7 @@ func step(dt: float) -> void:
 		_carry -= 0.1
 		_ticks += 1
 		elapsed = _ticks * 0.1
+		if parallel_enabled: navy.begin_survey(self)
 		_settlement_tick()
 		_encounters()
 		civil.update(self)
@@ -835,6 +851,8 @@ func _path(p: Dictionary, job: String, goal: int = -1, direct_only:bool=false) -
 		_seen.fill(0)
 		_stamp = 1
 	_seen[from] = _stamp
+	if goal>=0 and job in ["trade","mission","soldier"]:
+		return _journey(p,job,goal)
 	var head := 0
 	var tail := 1
 	var limit := 850 if goal >= 0 else 172
@@ -872,6 +890,49 @@ func _path(p: Dictionary, job: String, goal: int = -1, direct_only:bool=false) -
 			_parent[tail] = head-1
 			_seen[n] = _stamp
 			tail += 1
+	return false
+
+func _journey(p:Dictionary,job:String,goal:int) -> bool:
+	# For a long journey, explore steps towards the destination first.
+	# In a cardinal grid every detour adds exactly two to distance walked
+	# plus estimated distance left. Only two frontiers are needed.
+	var toward:=[0]
+	var beyond:=[]
+	var tail:=1
+	var gx:=goal%SIZE
+	var gy:=goal/SIZE
+	var mask:=SIZE-1
+	for turn in 3350:
+		if toward.is_empty():
+			if beyond.is_empty(): return false
+			var next_layer:=beyond
+			beyond=toward
+			toward=next_layer
+		var slot:int=toward.pop_back()
+		var cell:=_queue[slot]
+		if cell==goal:
+			p.route.clear()
+			while slot>0:
+				p.route.append(_queue[slot])
+				slot=_parent[slot]
+			p.target=goal
+			p.job=job
+			p.active=true
+			p.wait=0
+			return true
+		var x:=cell&mask
+		var dx:=((gx-x+SIZE/2)&mask)-SIZE/2
+		var along:=cell-x+((x+signi(dx))&mask)
+		var across:=cell+signi(gy-cell/SIZE)*SIZE
+		for n in _neighbors(cell):
+			if _seen[n]==_stamp or elevation[n]<=0 or absi(elevation[n]-elevation[cell])>3: continue
+			if tail>=_queue.size(): break
+			_queue[tail]=n
+			_parent[tail]=slot
+			_seen[n]=_stamp
+			if n==along or n==across: toward.append(tail)
+			else: beyond.append(tail)
+			tail+=1
 	return false
 
 func _advance(p: Dictionary, distance: float) -> void:
@@ -1191,15 +1252,24 @@ func _settlement_tick() -> void:
 	for k in range(_ticks%10,villages.size(),10):
 		var v: Dictionary = villages[k]
 		if v.pop == 0: continue
-		v.farm_rate=0
+		var production:=0
 		var water:=3 if "灌溉" in v.techs else 0
 		for i in v.plots:
-			if not _arable(i) or territory[i]!=k: continue
-			var rate:=_crop_rate(i,season)+water
-			v.farm_rate+=rate
-			if _fields[i]<100: _fields[i]=mini(100,_fields[i]+rate)
-		_population.consume(self,k,v)
-		_population.births(self,k,v)
+			if territory[i]!=k: continue
+			# Only arable plots have a harvest schedule. Terrain edits, changing
+			# waterways and replacing a field all invalidate it at the source.
+			var rate:int
+			if _harvest_rates.has(i):
+				rate=_harvest_rates[i][season]+water
+			else:
+				if not _arable(i):continue
+				rate=_crop_rate(i,season)+water
+			production+=rate
+			var grown:int=_fields[i]
+			if grown<100: _fields[i]=mini(100,grown+rate)
+		v.farm_rate=production
+		var limit:=_population.consume(self,k,v)
+		_population.births(self,k,v,limit)
 
 func _wildlife(kind: int, i: int) -> void:
 	_uid += 1
@@ -1286,7 +1356,9 @@ func apply(tool: String, cell: int, radius: int) -> String:
 					if new_h == elevation[i]: continue
 					elevation[i] = new_h
 					dirty_cells.append(i)
-					if territory[i]>=0: _pending[territory[i]]=true
+					if territory[i]>=0:
+						_pending[territory[i]]=true
+						_population.transfer(self,i,territory[i],territory[i])
 					for sector in _around(i):
 						for hub in _hub_bins.get(sector,{}):
 							if _distance_sq(i,hub)<=81:

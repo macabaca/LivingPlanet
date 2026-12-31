@@ -44,13 +44,7 @@ func _town_slots(v:Dictionary,land:int) -> int:
 	if v.pop<=0: return 0
 	return maxi(1,mini(floori(v.pop/6.0),1+floori(land/6.0)))
 
-func capacity(s,k:int) -> Dictionary:
-	if k<0 or k>=s.villages.size():
-		return {"housing":0,"land":0,"food":0,"limit":0,"area":0,"reason":"无定居点",
-			"build_limit":0,"town_limit":0,"overload":0,"stress":0,"losses":0}
-	var v:Dictionary=s.villages[k]
-	var beds := housing(v)
-	var land := floori(soil.get(k,0)*0.01)
+func supply_for(v:Dictionary)->int:
 	# A resident eats one unit every 18 s. Estimate a 36 s safety horizon:
 	# half from stores, half from actual deliveries and crop growth. The
 	# latter is discounted for harvesting, fallow periods and transport.
@@ -59,6 +53,20 @@ func capacity(s,k:int) -> Dictionary:
 	if v.farms==0: farms=0.0
 	var supply:=floori(v.food*0.5+yield_rate*5.0+farms*3.8)
 	if v.hunger>0: supply = mini(supply,floori(v.food*0.5))
+	return supply
+
+# Internal ticks need only a number, not the complete interface report.
+func support(k:int,v:Dictionary)->int:
+	return mini(housing(v),mini(floori(soil.get(k,0)*0.01),supply_for(v)))
+
+func capacity(s,k:int) -> Dictionary:
+	if k<0 or k>=s.villages.size():
+		return {"housing":0,"land":0,"food":0,"limit":0,"area":0,"reason":"无定居点",
+			"build_limit":0,"town_limit":0,"overload":0,"stress":0,"losses":0}
+	var v:Dictionary=s.villages[k]
+	var beds := housing(v)
+	var land := floori(soil.get(k,0)*0.01)
+	var supply:=supply_for(v)
 	var limit:=mini(beds,mini(land,supply))
 	var why:="住房" if limit==beds else ("土地" if limit==land else "粮食")
 	if v.hunger>0: why="饥荒"
@@ -67,6 +75,19 @@ func capacity(s,k:int) -> Dictionary:
 	return {"housing":beds,"land":land,"food":supply,"limit":limit,"area":areas.get(k,0),"reason":why,
 		"build_limit":_building_slots(k,land),"town_limit":_town_slots(v,land),
 		"overload":maxi(0,v.pop-limit),"stress":v.stress,"losses":v.losses}
+
+func person_index(people:Array,person:Dictionary)->int:
+	# New citizens append with increasing IDs. Avoid comparing entire
+	# dictionaries for every person on the planet after a casualty.
+	var id:int=person.id
+	var lo:=0
+	var hi:=people.size()
+	while lo<hi:
+		var mid:=(lo+hi)>>1
+		if people[mid].id<id:lo=mid+1
+		else:hi=mid
+	if lo<people.size() and people[lo].id==id:return lo
+	return people.find(person) # Older saves with a reordered census.
 
 func _attrition(s,k:int,v:Dictionary,count:int) -> void:
 	# Only real people leave the census. Prefer civilians on land and let
@@ -82,23 +103,13 @@ func _attrition(s,k:int,v:Dictionary,count:int) -> void:
 			if selected.size()>=count: break
 	while selected.size()<count and not fallback.is_empty(): selected.append(fallback.pop_back())
 	for id in selected:
-		# New citizens always append with increasing IDs. Binary search
-		# avoids scanning a whole planet for each local casualty.
-		var lo:=0
-		var hi:int=s.people.size()
-		while lo<hi:
-			var mid:=(lo+hi)>>1
-			if s.people[mid].id<id: lo=mid+1
-			else: hi=mid
-		if lo>=s.people.size() or s.people[lo].id!=id:
-			lo=s.people.find(s.members[k][id])
+		var lo:=person_index(s.people,s.members[k][id])
 		if lo<0: continue
 		v.losses+=1
 		s._remove_person(lo)
 
-func _pressure(s,k:int,v:Dictionary,starving:bool) -> void:
-	var cap:=capacity(s,k)
-	if cap.overload==0:
+func _pressure(s,k:int,v:Dictionary,starving:bool,overload:int) -> void:
+	if overload<=0:
 		v.stress=0
 		v.pressure_debt=0.0
 		return
@@ -108,21 +119,21 @@ func _pressure(s,k:int,v:Dictionary,starving:bool) -> void:
 	# acute starvation may act sooner, but never charges a second death.
 	var count:=0
 	if v.stress>GRACE_SECONDS:
-		v.pressure_debt+=clampf(cap.overload/40.0,0.16,12.0)
+		v.pressure_debt+=clampf(overload/40.0,0.16,12.0)
 		if v.stress==GRACE_SECONDS+1: v.pressure_debt=maxf(1.0,v.pressure_debt)
-		count=mini(cap.overload,floori(v.pressure_debt))
+		count=mini(overload,floori(v.pressure_debt))
 		v.pressure_debt-=count
 	if starving: count=maxi(count,1)
 	if count==0: return
 	if starving: s._log_event(v.name+"有人死于饥饿")
 	elif v.stress==GRACE_SECONDS+1:
-		s.civil.record(s,[k],"%s持续超载，%s不足导致人口回落" % [v.name,cap.reason])
+		s.civil.record(s,[k],"%s持续超载，%s不足导致人口回落" % [v.name,capacity(s,k).reason])
 	_attrition(s,k,v,count)
-	if count>=cap.overload:
+	if count>=overload:
 		v.stress=0
 		v.pressure_debt=0.0
 
-func consume(s,k:int,v:Dictionary) -> void:
+func consume(s,k:int,v:Dictionary) -> int:
 	v.harvest = lerpf(float(v.harvest),float(v.deliveries),0.045)
 	v.deliveries=0
 	v.ration+=v.pop
@@ -134,14 +145,18 @@ func consume(s,k:int,v:Dictionary) -> void:
 	elif v.food>0: v.hunger=0
 	v.storage=48+v.towns*16+v.barns*60
 	v.food=clampi(v.food-needed,0,v.storage)
-	_pressure(s,k,v,v.hunger>=13)
-	if v.hunger>=13: v.hunger=0
+	var limit:=support(k,v)
+	_pressure(s,k,v,v.hunger>=13,v.pop-limit)
+	if v.hunger>=13:
+		v.hunger=0
+		return -1 # Recompute food support after starvation resets.
+	return limit
 
-func births(s,k:int,v:Dictionary) -> void:
+func births(s,k:int,v:Dictionary,limit:int=-1) -> void:
 	# The communal camp takes newcomers, but births wait for family housing.
 	if v.pop<2 or v.towns==0 or v.houses==0 or v.hunger>0 or v.food<8 or s.people.size()>=s.population_limit: return
-	var cap:=capacity(s,k)
-	if cap.limit<=v.pop: return
+	if limit<0:limit=support(k,v)
+	if limit<=v.pop: return
 	# Accumulate opportunities, not children. A delivery requires two
 	# living adults at home, a free bed and three units of stored food.
 	v.birth = mini(32,v.birth+1+floori(v.pop/20.0))
@@ -149,7 +164,7 @@ func births(s,k:int,v:Dictionary) -> void:
 	var parents:Array=s.members[k].values()
 	var origin:=-1
 	var first:={}
-	var budget:=mini(floori(v.birth/8.0),cap.limit-v.pop)
+	var budget:=mini(floori(v.birth/8.0),limit-v.pop)
 	budget=mini(budget,s.population_limit-s.people.size())
 	for n in parents.size():
 		if budget<=0 or v.food<8: break
@@ -194,19 +209,18 @@ func request(_s,v:Dictionary,k:int,_at:int) -> int:
 	# Keep room for the next cohort. Open a frontier when existing
 	# ground is crowded; nearby towns can work on different projects.
 	var waiting:Dictionary=v.pending_units
-	var fields:int=v.farms+waiting.get(3,0)
-	var beds:int=housing(v)+waiting.get(4,0)*4
-	var pioneer:bool=waiting.get(7,0)==0 and can_expand(v,k)
-	if v.towns==0: return 7 if pioneer else 0
+	if v.towns==0:return 7 if waiting.get(7,0)==0 and v.pop>0 else 0
 	var land:=floori(soil.get(k,0)*0.01)
 	var demand:int=mini(land,v.pop+maxi(3,ceili(v.pop*0.12)))
 	var room:bool=v.assets.size()+v.projects.size()<_building_slots(k,land)
 	if room:
+		var fields:int=v.farms+waiting.get(3,0)
 		if fields==0 or fields*5<demand: return 3
-		if beds<demand: return 4
+		if housing(v)+waiting.get(4,0)*4<demand: return 4
 		if v.food<v.pop and fields*3<demand: return 3
-	if pioneer and (v.pop>=18*v.towns or land<demand*1.19 or not room):
-		return 7
+	if v.pop>=18*v.towns or land<demand*1.19 or not room:
+		if waiting.get(7,0)==0 and v.food>=4 and v.hunger==0 and v.towns<_town_slots(v,land):
+			return 7
 	if not room or v.stress>0 or v.pop>land: return 0
 	if v.pop>=10 and v.barns+waiting.get(5,0)<v.towns: return 5
 	if v.pop>=18 and v.towers+waiting.get(6,0)<v.towns: return 6

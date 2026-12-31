@@ -88,9 +88,11 @@ func strike(s,i:int):
 		_remove_port(i)
 
 var _inland:={}
+var _berths:={}
 
 func prepare(s):
 	_inland.clear()
+	_berths.clear()
 	atlas.index_map(s.elevation,s.SIZE)
 	_rev=s.terrain_rev
 
@@ -112,38 +114,57 @@ func _near_sea(s,hub:int) -> bool:
 	_inland[hub]=true
 	return false
 
+# The amount of navigable water is independent of the current owner.
+# Cache it only until terrain changes. Construction, reservations, border
+# access and river mouths are still checked on every search.
+func _water_space(h:PackedInt32Array,w:int,i:int) -> int:
+	if _berths.has(i):return _berths[i]
+	var space:=0
+	var x:=i%w
+	for row in range(maxi(0,i-x-2*w),mini(h.size(),i-x+3*w),w):
+		for col in range(x-2,x+3):
+			if h[row+(col&(w-1))]<=0:space+=1
+	_berths[i]=space
+	return space
+
 func _shore(s,hub:int,k:int,local_ports:Array=[]) -> Vector2i:
 	var best:=Vector2i(-1,-1)
 	if not _near_sea(s,hub): return best
 	var score:=-10000
+	var w:int=s.SIZE
+	var h:PackedInt32Array=s.elevation
+	var owner:PackedInt32Array=s.territory
+	var hx:=hub%w
+	var hz:=hub/w
 	var q:=[hub]
 	var visited:={hub:true}
 	var head:=0
 	while head<q.size() and head<680:
 		var cell:int=q[head]
 		head+=1
-		if s.territory[cell]>=0 and s.territory[cell]!=k:continue
-		var coast:bool=not ports.has(cell) and s.elevation[cell]<=3 and s.objects[cell]<2 and not s._reserved.has(cell) and not s.is_river(cell)
-		if coast:
-			for at in local_ports:
-				if s._distance_sq(at,cell)<144:
-					coast=false
-					break
-		for i in s._neighbors(cell):
-			if s.elevation[i]>0:
-				if not visited.has(i) and s._edge(cell,i) and s._distance_sq(hub,i)<=256:
+		if owner[cell]>=0 and owner[cell]!=k:continue
+		var level:=h[cell]
+		var edges:PackedInt32Array=s._neighbors(cell)
+		for i in edges:
+			if h[i]>0:
+				if visited.has(i) or absi(level-h[i])>3:continue
+				var dx:=absi(hx-i%w)
+				dx=mini(dx,w-dx)
+				var dz:=hz-i/w
+				if dx*dx+dz*dz<=256:
 					visited[i]=true
 					q.append(i)
-			elif coast:
-				# Prefer open ocean to a pond or a narrow river mouth.
-				var space:=0
-				for dx in range(-2,3):
-					for dz in range(-2,3):
-						var j:int=s._offset(i,dx,dz)
-						if j>=0 and s.elevation[j]<=0: space+=1
+			elif level<=3 and not ports.has(cell) and s.objects[cell]<2 and not s._reserved.has(cell) and not s.is_river(cell):
+				var space:=_water_space(h,w,i)
 				if space<10:continue
-				var value:int=space*4-2*s.elevation[cell]-s._distance_sq(hub,cell)
-				if s.territory[cell]==k:value+=35
+				var close:=false
+				for at in local_ports:
+					if s._distance_sq(at,cell)<144:
+						close=true
+						break
+				if close:continue
+				var value:int=space*4-2*level-s._distance_sq(hub,cell)
+				if owner[cell]==k:value+=35
 				if value>score:
 					best=Vector2i(cell,i)
 					score=value
@@ -198,7 +219,7 @@ func _shipyards(s,k:int,v:Dictionary):
 	plan.cursor=v.hubs.find(hub)+1
 	# A rich mainland cannot sustain a shipyard on an unproductive rock.
 	# Rotate past such a district without cancelling its existing voyages.
-	if not s.civil._supports_seat(s,hub,k,6):return
+	if _inland.has(hub) or not s.civil._supports_seat(s,hub,k,6):return
 	var local_ports:=[]
 	for i in plan.sites:
 		if atlas.land[i]==atlas.land[hub] and s._distance_sq(i,hub)<784:local_ports.append(i)
@@ -250,7 +271,18 @@ func refresh_map(s):
 		p.reach=0
 		p.renew=0
 
+const SURVEY_NODES:=1400
+var _survey_task:=-1
+
+func begin_survey(s) -> void:
+	if _rev==s.terrain_rev and not atlas.work.is_empty() and not s.villages.is_empty():
+		_survey_task=WorkerThreadPool.add_task(atlas.expand.bind(s.elevation,s.SIZE,SURVEY_NODES),true,"Sea chart")
+
 func tick(s):
+	var expanded:=_survey_task!=-1
+	if expanded:
+		WorkerThreadPool.wait_for_task_completion(_survey_task)
+		_survey_task=-1
 	if s.villages.is_empty() and ships.is_empty():return
 	_clock=s._ticks
 	if _clock%10==0 and _rev!=s.terrain_rev and (not ports.is_empty() or s.elapsed>18):
@@ -295,10 +327,62 @@ func tick(s):
 			atlas.start(at,p.water,mini(32,reach) if first else reach)
 		if not atlas.work.is_empty():
 			if not ports.has(atlas.work.home):atlas.work={}
-			elif atlas.advance(s,ports,1400):atlas.finish(s,ports)
-	for n in range(ships.size()-1,-1,-1):
-		if not _sail(s,ships[n]):
-			ships.remove_at(n)
+			else:
+				if not expanded:atlas.expand(s.elevation,s.SIZE,SURVEY_NODES)
+				if atlas.collect(s,ports):atlas.finish(s,ports)
+	_move_fleet(s)
+
+# A ship between two water cells owns its position and that of its crew.
+# Departure, transfer, combat, failed manifests and landfall are resolved
+# after the barrier in the same order as in a small fleet.
+func _move_fleet(s):
+	var groups:=mini(6,mini(OS.get_processor_count(),ships.size()/40)) if s.parallel_enabled else 1
+	if groups<2:
+		for n in range(ships.size()-1,-1,-1):
+			if not _sail(s,ships[n]):
+				ships.remove_at(n)
+		return
+	var delayed:=[]
+	delayed.resize(groups)
+	var task:=WorkerThreadPool.add_group_task(_crossings.bind(s,delayed),groups-1,groups-1,true,"Fleet")
+	_crossings(groups-1,s,delayed)
+	WorkerThreadPool.wait_for_group_task_completion(task)
+	for ids:PackedInt32Array in delayed:
+		for n in ids:
+			if not _sail(s,ships[n]):ships.remove_at(n)
+
+func _crossings(part:int,s,delayed:Array):
+	var size:int=s.SIZE
+	var heights:PackedInt32Array=s.elevation
+	var time:float=s.elapsed
+	var members:Array=s.members
+	var villages:Array=s.villages
+	var needs_orders:=PackedInt32Array()
+	var first:=ships.size()-1
+	for n in range(first-part*ships.size()/delayed.size(),first-(part+1)*ships.size()/delayed.size(),-1):
+		var ship:Dictionary=ships[n]
+		var k:int=ship.clan
+		var ids:Array=ship.passengers
+		if ship.boarding or (ids.is_empty() and not ship.returning) or not ports.has(ship.home) or ports[ship.home].clan!=k or heights[ship.home]<=0 or villages[k].pop<=0:
+			needs_orders.append(n)
+			continue
+		var passengers_ok:=true
+		for id in ids:
+			if not _crew.has(id) or _crew[id].clan!=k or not members[k].has(id) or _crew[id].get("aboard",0)!=ship.id:
+				passengers_ok=false
+				break
+		if not passengers_ok:
+			needs_orders.append(n)
+			continue
+		if ship.hold>time:continue
+		var path:PackedInt32Array=ship.path
+		var leg:int=ship.leg
+		var next:=leg+(-1 if ship.returning else 1)
+		if next<0 or next>=path.size() or heights[path[leg]]>0 or heights[path[next]]>0:
+			needs_orders.append(n)
+			continue
+		_move_leg(ship,size,path[leg],path[next],next)
+	delayed[part]=needs_orders
 
 # A second wave may move to an existing overseas district. Compare the
 # resident populations per settlement, excluding passengers already at sea.
@@ -466,9 +550,9 @@ func _check_manifest(s,ship:Dictionary)->bool:
 	var ready:=true
 	for j in range(ship.passengers.size()-1,-1,-1):
 		var id:int=ship.passengers[j]
-		var p:Dictionary=_crew.get(id,{})
-		if p.is_empty() or p.clan!=ship.clan or not s.members[ship.clan].has(id) or (ship.boarding and p.job!="board"):
-			if not p.is_empty():p.aboard=0
+		var p=_crew.get(id)
+		if p==null or p.clan!=ship.clan or not s.members[ship.clan].has(id) or (ship.boarding and p.job!="board"):
+			if p!=null:p.aboard=0
 			ship.passengers.remove_at(j)
 			_crew.erase(id)
 		elif ship.boarding and (s._cell(p)!=ship.home or not p.route.is_empty()): ready=false
@@ -654,10 +738,16 @@ func _sail(s,ship:Dictionary)->bool:
 		ship.returning=true
 		ship.progress=0.
 		return true
-	_face(s,ship,a,b)
+	_move_leg(ship,s.SIZE,a,b,next)
+	return true
+
+func _move_leg(ship:Dictionary,size:int,a:int,b:int,next:int):
+	if ship.progress==0.:
+		ship.dx=float(posmod(b%size-a%size+1,size)-1)
+		ship.dz=float(b/size-a/size)
 	ship.progress=minf(1.,ship.progress+.1*ship.speed)
-	ship.x=fposmod(a%s.SIZE+ship.dx*ship.progress,s.SIZE)
-	ship.z=floorf(float(a)/s.SIZE)+ship.dz*ship.progress
+	ship.x=fposmod(a%size+ship.dx*ship.progress,size)
+	ship.z=floorf(float(a)/size)+ship.dz*ship.progress
 	for id in ship.passengers:
 		var p:Dictionary=_crew[id]
 		p.x=ship.x
@@ -665,10 +755,7 @@ func _sail(s,ship:Dictionary)->bool:
 	if ship.progress>=1.:
 		ship.leg=next
 		ship.progress=0.
-	return true
-
 
 func _face(s,ship:Dictionary,a:int,b:int):
 	ship.dx=float(posmod(b%s.SIZE-a%s.SIZE+1,s.SIZE)-1)
 	ship.dz=float(b/s.SIZE-a/s.SIZE)
-

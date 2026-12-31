@@ -19,7 +19,7 @@ func _init():
 	var other=Sim.new()
 	for n in [128,256,512,1024,2048,4096]:
 		s.new_ocean(9,{"width":n})
-		require(s.population_limit=={128:640,256:1600,512:4800,1024:16000,2048:24000,4096:32000}[n],"capacity")
+		require(s.population_limit=={128:640,256:1600,512:4800,1024:16000,2048:24000,4096:40000}[n],"capacity")
 	s.new_world(42,true,false,{"width":256,"people":96})
 	s.step(45)
 	var state=s.dump()
