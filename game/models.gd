@@ -56,6 +56,10 @@ var _tints: Array[Array] = []
 var _batches: Array[MultiMesh] = []
 var _groups: Array[Array] = []
 var _mills := {}
+# Reserve the low 24 bits for the parent cell (4096 x 2048 fits).
+# Only extra homes need slots beyond the planet's existing cell arrays.
+const TITLE:=1<<24
+var _additional:={}
 var _cell_mesh := PackedInt32Array()
 var _slot := PackedInt32Array()
 var _index: Array[Array] = []
@@ -152,7 +156,10 @@ func _ready() -> void:
 	_add(HALL,City.hall(),true)
 	_add(CASTLE,City.castle(),true)
 	_add(PALACE,City.palace(),true)
-	for j in 7:_add(ROW+j,City.homes(j),true)
+	for j in 7:
+		_add(ROW+j,City.homes(j),true)
+		_detailed[ROW+j]=_batches[ROW+j].mesh
+		_distant[ROW+j]=City.homes(j,true).finish(_enamel)
 	for j in 8:_add(SPECIAL+j,City.landmark(j),true)
 	for j in 4:_add(SHOPS+j,City.shop(j),true)
 	add_child(_walls)
@@ -217,16 +224,25 @@ func _flush(start: int, end: int) -> void:
 func _remove(i: int) -> void:
 	var k := _cell_mesh[i]
 	if k < 0: return
-	var idx := _slot[i]
+	var child:=i+TITLE
+	while _additional.has(child):
+		var slot:Vector2i=_additional[child]
+		_free_slot(slot.x,slot.y,child)
+		_additional.erase(child)
+		child+=TITLE
+	_free_slot(k,_slot[i],i)
+	_cell_mesh[i]=-1
+	_mills.erase(i)
+
+func _free_slot(k:int,idx:int,i:int):
 	var back: int = _index[k].pop_back()
 	var xf: Transform3D = _groups[k].pop_back()
 	if back != i:
 		_index[k][idx] = back
-		_slot[back] = idx
+		if back>=TITLE:_additional[back]=Vector2i(k,idx)
+		else:_slot[back]=idx
 		_groups[k][idx] = xf
 		_changed[k].append(idx)
-	_cell_mesh[i] = -1
-	_mills.erase(i)
 
 func _color(clan: int) -> Color:
 	if clan<0: return Color("bfa783")
@@ -243,21 +259,24 @@ func _upload() -> void:
 				mm.set_instance_transform(j,items[j])
 				if mm.use_custom_data:
 					mm.set_instance_color(j,Color.WHITE)
-					mm.set_instance_custom_data(j,_color(_world.owners[_index[k][j]]))
+					mm.set_instance_custom_data(j,_color(_world.owners[_index[k][j]%TITLE]))
 		else:
 			for j in _changed[k]:
 				if j < items.size():
 					mm.set_instance_transform(j,items[j])
 					if mm.use_custom_data:
 						mm.set_instance_color(j,Color.WHITE)
-						mm.set_instance_custom_data(j,_color(_world.owners[_index[k][j]]))
+						mm.set_instance_custom_data(j,_color(_world.owners[_index[k][j]%TITLE]))
 		mm.visible_instance_count = 0 if _far and _ground_cover(k) else items.size()
 		_changed[k].clear()
 
 func _place(i: int, mesh_id: int, xf: Transform3D) -> void:
-	_cell_mesh[i] = mesh_id
-	_slot[i] = _groups[mesh_id].size()
-	_changed[mesh_id].append(_slot[i])
+	var slot:=_groups[mesh_id].size()
+	if i>=TITLE:_additional[i]=Vector2i(mesh_id,slot)
+	else:
+		_cell_mesh[i]=mesh_id
+		_slot[i]=slot
+	_changed[mesh_id].append(slot)
 	_index[mesh_id].append(i)
 	_groups[mesh_id].append(xf)
 
@@ -489,6 +508,7 @@ func rebuild(sim) -> void:
 		_last_population=sim.people.size()
 		if N>=1024 and sim.people.size()>=5000:_update_bands(sim.people)
 		_mills.clear()
+		_additional.clear()
 		_cell_mesh.resize(sim.objects.size())
 		_slot.resize(sim.objects.size())
 		_cell_mesh.fill(-1)
@@ -549,6 +569,46 @@ func _in_town(i:int)->bool:
 			if mini(dx,N-dx)<=8 and absi(i/N-hub/N)<=8 and _urban.plan(_world,hub).plots.has(i):return true
 	return false
 
+func _street_buildings(i:int,kind:int,pos:Vector3,nation:Dictionary,rand:int):
+	var level:int=_urban.residence(i) if _urban else 0
+	var h:int=_urban.lots.get(i,-1) if _urban else -1
+	var landmark:int=_urban.monument(i) if _urban and kind==4 else -1
+	var positions:PackedVector3Array=_urban.fronts.get(i,PackedVector3Array()) if _urban else PackedVector3Array()
+	if positions.is_empty():
+		# Historical buildings retain the title they occupied at import.
+		var face:=Vector3(0,0,(rand%27-13)*.04)
+		if level>0:
+			var local:Vector2=_urban.plan(_world,h).delta_to(_world,i,h)
+			face.z=atan2(local.x,local.y)
+		positions=PackedVector3Array([face])
+	var lat:=cos((Globe.MID_Z-pos.z)*Globe.A)
+	var squeeze:=lat/clampf(lat*1.55,.32,1.)
+	for j in positions.size():
+		if j and _far and _stride>=4:break
+		var a:=positions[j]
+		var base:=pos+Vector3(a.x,0,a.y)
+		var roll:=absi(hash(Vector2i(i,j)))
+		var width:=.775+.016*(roll%7)
+		var model:=HOME
+		if kind==8:
+			model=SHOPS+(_urban.unit(_world,i) if _urban else 0)
+		elif j==0 and landmark>=0:
+			model=SPECIAL+landmark
+			width=.825
+		elif level==0:
+			model=_residence(i,nation) if i%4==0 else (LODGE if nation.get("culture","") in ["牧原","雨林"] else HOME)
+			width=.62
+		else:
+			var district:int=_urban.plan(_world,h).districts.get(i,0)
+			var dist:float=_urban.plan(_world,h).delta_to(_world,i,h).length()
+			var central:bool=dist<3.4 and level>=3
+			var style:=(district+roll)%2
+			if central:style=3+roll%4
+			elif level>=2 and (dist<4.6 or roll%3==0):style=2+roll%3
+			model=ROW+style
+		var mat:=Basis(Vector3.UP,a.z).scaled(Vector3(width*squeeze,width,width))
+		_place(i+TITLE*j,model,Globe.wrap_transform(Transform3D(mat,base)))
+
 func _make(i: int) -> void:
 	var kind: int = _world.objects[i]
 	var level: int = _world.elevation[i]
@@ -597,30 +657,9 @@ func _make(i: int) -> void:
 				pos.y-=.21*Globe.model_factor
 		3:
 			mesh_id = CROPS+int(_world._fields.get(i,100)>=100)
-		4:
-			var tier:int=_urban.residence(i) if _urban else 0
-			if tier==0:
-				mesh_id = _residence(i,nation) if i%4==0 else (LODGE if nation.get("culture","") in ["牧原","雨林"] else HOME)
-				angle = (rand%13-6)*.05
-				scale_factor = .61+(rand%15)*.005
-			else:
-				var unique:int=_urban.monument(i)
-				var style:=2*(tier-1)+(rand&1)
-				var hub:int=_urban.lots[i]
-				var layout=_urban.plan(_world,hub)
-				if tier>=3:
-					style=4+((hub+layout.districts.get(i,0)+(1 if rand%5==0 else 0))%3)
-				mesh_id=SPECIAL+unique if unique>=0 else ROW+style
-				angle = -PI*.5 if (rand>>2)%4==0 else 0.
-				for dir in [Vector2i.DOWN,Vector2i.RIGHT,Vector2i.LEFT,Vector2i.UP]:
-					if layout.streets.has(_world._offset(i,dir.x,dir.y)):
-						angle=atan2(dir.x,dir.y)
-						# Keep the frontage within its cell while leaving a rear yard.
-						pos+=Vector3(dir.x,0,dir.y)*(.28*(1.-Globe.model_factor))
-						break
-				angle+=.025*((rand%7)-3)
-				scale_factor=.84+.014*(rand%12)
-				jitter=.034
+		4,8:
+			_street_buildings(i,kind,pos,nation,rand)
+			return
 		5:
 			mesh_id = BARN
 			scale_factor=.61
@@ -629,13 +668,10 @@ func _make(i: int) -> void:
 			mesh_id = TOWER+int(nation.get("techs",[]).has("城防"))
 			scale_factor=.59
 			angle = 0.06
-		8:
-			mesh_id=SHOPS+_urban.unit(_world,i)
-			scale_factor=.875+.01*(rand%12)
-			angle=(rand%7-3)*.057
+
 		7:
 			mesh_id = _hub_mesh(nation,i)
-			if mesh_id==PALACE:scale_factor=1.22
+			if mesh_id==PALACE:scale_factor=1.04
 			if mesh_id in [MILL,CAMP]:
 				angle = 0.12+0.08*(clan%5)
 				scale_factor = .76 if mesh_id==MILL else .79
@@ -665,12 +701,14 @@ func _rescale():
 	_poses.clear()
 	_hulls.clear()
 	_clear_selection()
+	_additional.clear()
 	var cells:=PackedInt32Array()
 	for k in SAILS:
 		cells.append_array(PackedInt32Array(_index[k]))
 		_index[k].clear()
 		_groups[k].clear()
 	for i in cells:
+		if i>=TITLE:continue
 		_cell_mesh[i]=-1
 		_make(i)
 	_upload()
@@ -930,6 +968,24 @@ func _people(sim, dt: float, time: float) -> void:
 		points.set_instance_transform(j,Globe.wrap_transform(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*scale_person),pos)))
 		points.set_instance_custom_data(j,_color(p.clan))
 
+# Interpolate the same lane anchors as the street mesh. This is purely
+# local steering: no cross-thread route changes, including while paused.
+func _street_walk(sim,cell:int,at:Vector3,id:int)->Vector3:
+	var d:=Vector2(at.x-roundf(at.x),at.z-roundf(at.z))
+	var step:=Vector2i(signi(roundi(d.x*1000)),0) if absf(d.x)>absf(d.y) else Vector2i(0,signi(roundi(d.y*1000)))
+	var next:int=sim._offset(cell,step.x,step.y)
+	var a:Vector2=_walls.paths[cell]
+	var b:Vector2=_walls.paths.get(next,Vector2.ZERO)
+	var p:=d+a.lerp(b,d.length())+Vector2(-step.y,step.x)*(.017*(id%5-2))
+	if _urban.fronts.has(cell):
+		for house:Vector3 in _urban.fronts[cell]:
+			var center:=Vector2(house.x,house.y)
+			if p.distance_squared_to(center)<.078:
+				p=center+(p-center).normalized()*.28
+	at.x+=p.x-d.x
+	at.z+=p.y-d.y
+	return at
+
 func _actor(sim, data: Dictionary, kind: int, blend: float, time: float) -> void:
 	var id: int = data.id if kind==0 else -data.id-1
 	if kind==0 and data.get("aboard",0)>0:
@@ -943,7 +999,9 @@ func _actor(sim, data: Dictionary, kind: int, blend: float, time: float) -> void
 	# Prevent workers at the depot and their cargo disappearing into the walls.
 	var chopping: bool = kind==0 and data.job=="tree" and sim.objects[cell]==1 and data.target==cell
 	var building: bool = kind==0 and data.job in ["house","pioneer"] and data.target==cell
-	if sim.objects[cell] >= 4 or chopping or building:
+	if kind==0 and not _far and sim.objects[cell]!=7 and _walls.paths.has(cell):
+		target=_street_walk(sim,cell,target,id)
+	elif sim.objects[cell] >= 4 or chopping or building:
 		var v := Vector3(target.x-roundf(target.x),0,target.z-roundf(target.z))
 		var radial := Vector3(sin(2.39*id),0,cos(2.39*id))
 		var radius := (.52 if chopping or building else .78)*Globe.model_factor

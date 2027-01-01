@@ -3,18 +3,114 @@ extends RefCounted
 ## Country stores are shared. Local construction, harvests and housing
 ## belong to one seat each. Only the order-independent index is derived.
 const NAMES:=["村落","市镇","城市","都会","超大城市"]
-const EXTRA_BEDS:=[0,5,11,19,20]
+const EXTRA_BEDS:=[0,1,1,2,3]
 const YIELD:=[1,2,3,4,5]
 const MIN_POP:=[19,53,112,235]
 const MIN_SCORE:=[27,45,63,72]
 const COST:=[5,8,12,15]
 const STOCK:=[0,28,74,138,240]
 const RADIUS:=[5,7,9,11,14]
-const HOUSES:=[6,9,13,18,34]
+const HOUSES:=[7,14,25,48,96]
 const FARMS:=[6,9,12,15,25]
 const CENTERS:=["风车","集市","市政厅","城堡","王宫"]
 var sites:={}
 var lots:={}
+# One land title may hold multiple independently built homes. Positions
+# are in eighths of a terrain cell, yaw in radians. Never depend on zoom.
+var fronts:={}
+var walking:={}
+const NO_SITE:=Vector3.INF
+
+func refresh_streets(h:int):
+	if not sites.has(h):return
+	sites[h].street_version=sites[h].get("street_version",0)+1
+	revision+=1
+
+# Sample actual trips during the census, outside the parallel movement
+# phase. Only established neighbourhoods retain bounded footfall counters.
+func survey_trips(s,k:int,v:Dictionary):
+	var budget:=36
+	for id in s.members[k]:
+		if budget<=0:break
+		budget-=1
+		var p:Dictionary=s.members[k][id]
+		if p.route.is_empty() or p.get("aboard",0):continue
+		var i:int=s._cell(p)
+		var h:int=v.center if v.towns==1 else s._nearest(k,i)
+		if not sites.has(h) or sites[h].tier<1 or s._distance_sq(h,i)>81:continue
+		var dest:int=p.route.back()
+		if i!=dest and s._distance_sq(i,dest)==1:
+			var district=plan(s,h)
+			if district.plots.has(i) and district.plots.has(dest) and not dest in district.links.get(i,[]):
+				var key:=Vector2i(mini(i,dest),maxi(i,dest))
+				var c:Dictionary=sites[h]
+				if not c.has("trails"):c.trails={}
+				var trips:int=c.trails.get(key,0)
+				if trips<12:
+					c.trails[key]=trips+1
+					if trips==3 or trips==11:refresh_streets(h)
+		var n:int=walking.get(i,0)
+		if n>=24:continue
+		walking[i]=n+1
+		if n==3 or n==11:refresh_streets(h)
+
+func infill_allowed(s,i:int,h:int,k:int,worker:int=-1)->bool:
+	if s.objects[i]!=4 or s.owners[i]!=k or lots.get(i,-1)!=h or not sites.has(h):return false
+	if s.territory[i]!=k or not s._arable(i) or s.navy.ports.has(i):return false
+	if s._reserved.get(i,worker)!=worker or monument(i)>=0:return false
+	return sites[h].tier>=1 and fronts.has(i) and fronts[i].size()<(3 if sites[h].tier>=3 else 2)
+
+# Probe 8 by 8 local positions. Only occupied footprints persist. A house
+# can share its title with a lane, never another roof or the lane itself.
+func address(s,h:int,i:int)->Vector3:
+	var layout=plan(s,h)
+	var nearby:=layout.curbs(s,i) as Array
+	var placed:PackedVector3Array=fronts.get(i,PackedVector3Array())
+	var seed_key:=absi(hash(Vector2i(i,layout.key)))
+	var best:=-INF
+	var result:=NO_SITE
+	# Occupied neighbouring titles can project past their own centres.
+	var obstacles:=PackedVector2Array()
+	for dx in range(-1,2):
+		for dz in range(-1,2):
+			var other:int=s._offset(i,dx,dz)
+			if other<0 or (dx==0 and dz==0) or not fronts.has(other):continue
+			for a:Vector3 in fronts[other]:
+				var shifted:=Vector2(dx+a.x,dz+a.y)
+				if absf(shifted.x)<.82 and absf(shifted.y)<.82:obstacles.append(shifted)
+	var inside:bool=layout.plots.has(i)
+	var inner:bool=layout.core.has(i)
+	var cuts:=[]
+	if layout.tier>=2:
+		for d in [Vector2i.LEFT,Vector2i.RIGHT,Vector2i.UP,Vector2i.DOWN]:
+			var j:int=s._offset(i,d.x,d.y)
+			if inside!=layout.plots.has(j) or inner!=layout.core.has(j):cuts.append(Vector2(d))
+	for z in range(1,7):
+		for x in range(1,7):
+			var q:=Vector2(x-3.5,z-3.5)/8.
+			var occupied:=false
+			for a in placed:
+				if q.distance_squared_to(Vector2(a.x,a.y))<.213:occupied=true;break
+			if occupied:continue
+			for neighbor in obstacles:
+				if q.distance_squared_to(neighbor)<.222:occupied=true;break
+			if occupied:continue
+			for d:Vector2 in cuts:
+				if d.dot(q)>.16:occupied=true;break
+			if occupied:continue
+			var offset:=Vector2(5,5)
+			for part in nearby:
+				var a:Vector2=part[0]
+				var b:Vector2=part[1]
+				var gap:Vector2=(a if a==b else Geometry2D.get_closest_point_to_segment(q,a,b))-q
+				if gap.length_squared()<offset.length_squared():offset=gap
+			var dist:=offset.length()
+			if dist<.298:continue
+			var score:=-absf(dist-.34)+.071*sin(seed_key+x*71+z*19)
+			if score>best:
+				best=score
+				result=Vector3(q.x,q.y,atan2(offset.x,offset.y)+.056*sin(seed_key))
+	return result
 var districts:={}
 var revision:=0
 var pitch:=20
@@ -77,7 +173,7 @@ func _civic(s,k:int,h:int):
 	c.special=special
 
 func configure(width:int):
-	pitch=10 if width<=128 else (14 if width==256 else 21)
+	pitch=10 if width<=128 else (14 if width==256 else (21 if width==512 else 25))
 
 func apart(s,i:int)->bool:
 	var w:int=s.SIZE
@@ -107,7 +203,7 @@ func apart(s,i:int)->bool:
 	return true
 
 func _new_site(s,h:int)->Dictionary:
-	return {"tier":0,"pop":0,"houses":0,"farms":0,"shops":0,"barns":0,"towers":0,
+	return {"tier":0,"pop":0,"houses":0,"infill":0,"legacy":0,"farms":0,"shops":0,"barns":0,"towers":0,
 		"founded":s._ticks,"progress":0,"trade":0.,"score":0,"wall":false,
 		"water":false,"shore":false,"port":false,"timber":0,"ore":0,"soil":0,
 		"roads":0,"specialty":"乡野","radius":5,"next":0,"pressure":0,"rival":-1,"next_move":0,"family":0}
@@ -121,7 +217,10 @@ func _index_lot(s,k:int,i:int,kind:int,delta:int):
 	var c:Dictionary=sites[h]
 	c[s.BUILD_FIELDS[kind]]+=delta
 	if kind==4:
-		v.extra_beds+=delta*EXTRA_BEDS[c.tier]
+		var extra:int=delta*maxi(0,fronts.get(i,[]).size()-1)
+		c.infill+=extra
+		v.infill+=extra
+		v.extra_beds+=(delta+extra)*EXTRA_BEDS[c.tier]
 		var previous:int=c.get("landmark",-1)
 		if delta>0 and previous<0:c.landmark=i
 		if delta<0 and i==previous:
@@ -136,12 +235,17 @@ func _index_lot(s,k:int,i:int,kind:int,delta:int):
 func reindex(s,k:int):
 	var v:Dictionary=s.villages[k]
 	v.extra_beds=0
+	v.infill=0
+	v.legacy=0
 	v.extra_fields=0
 	v.extra_stock=0
 	for h in v.hubs:
 		if not sites.has(h):sites[h]=_new_site(s,h)
 		var c:Dictionary=sites[h]
 		c.landmark=-1
+		c.infill=0
+		c.legacy=c.get("legacy",0)
+		v.legacy+=c.legacy
 		c.houses=0
 		c.farms=0
 		c.shops=0
@@ -165,6 +269,8 @@ func changed(s,i:int,old:int,previous:int,kind:int,k:int):
 	if old==7 or kind==7:
 		if kind!=7:
 			_refresh_trees(s,i)
+			for dx in range(-9,10):
+				for dz in range(-9,10):walking.erase(s._offset(i,dx,dz))
 			sites.erase(i)
 			_register(s,i,false)
 			plans.erase(i)
@@ -177,9 +283,13 @@ func changed(s,i:int,old:int,previous:int,kind:int,k:int):
 		return
 	var old_home:int=lots.get(i,-1)
 	if old>=3 and previous>=0:_index_lot(s,previous,i,old,-1)
+	if old!=kind:fronts.erase(i)
 	if old==4 and sites.has(old_home):_civic(s,previous,old_home)
 	if kind>=3 and k>=0:_index_lot(s,k,i,kind,1)
 	if kind==4 and lots.has(i):_civic(s,k,lots[i])
+	if kind>=4 or old>=4:
+		refresh_streets(old_home)
+		if kind>=4 and lots.has(i):refresh_streets(lots[i])
 
 func census(s,k:int)->Dictionary:
 	var v:Dictionary=s.villages[k]
@@ -235,7 +345,34 @@ func commerce(h:int):
 	if sites.has(h):sites[h].trade=minf(24.,sites[h].trade+7.+minf(4.,sites[h].shops*.35))
 
 func beds(c:Dictionary,v:Dictionary)->int:
-	return 6+c.houses*((5 if "木工" in v.techs else 4)+EXTRA_BEDS[c.tier])
+	return 6+(c.houses+c.get("infill",0))*((5 if "木工" in v.techs else 4)+EXTRA_BEDS[c.tier])
+
+func add_home(s,i:int,address:Vector3):
+	var c:Dictionary=sites[lots[i]]
+	var v:Dictionary=s.villages[s.owners[i]]
+	fronts[i].append(address)
+	c.infill+=1
+	v.infill+=1
+	v.extra_beds+=EXTRA_BEDS[c.tier]
+	s.object_rev+=1
+	s.dirty_cells.append(i)
+	refresh_streets(lots[i])
+
+# The legacy allowance only protects residents already housed at import.
+# Replacement homes consume it and it cannot enable births.
+func import_housing(s):
+	for v in s.villages:
+		for h in v.hubs:
+			var c:Dictionary=sites[h]
+			var old_beds:int=6+c.houses*((5 if "木工" in v.techs else 4)+[0,5,11,19,20][c.tier])
+			c.legacy=maxi(0,mini(c.pop,old_beds)-beds(c,v))
+			v.legacy+=c.legacy
+
+func retire(c:Dictionary,v:Dictionary):
+	if not c.legacy:return
+	var filled:int=clampi(beds(c,v)+c.legacy-c.pop,0,c.legacy)
+	c.legacy-=filled
+	v.legacy-=filled
 
 # A market's reach grows with its actual population. Competition comes
 # mostly from the largest nearby rival, never from a map-wide quota.
@@ -329,6 +466,7 @@ func _rebuild(s,k:int,h:int,c:Dictionary):
 
 func grow(s,k:int,v:Dictionary):
 	var counts:=census(s,k)
+	if v.towns:survey_trips(s,k,v)
 	var docks:={}
 	if s.navy._plans.has(k):
 		for p in s.navy.sites_for(k):
@@ -337,6 +475,7 @@ func grow(s,k:int,v:Dictionary):
 		var h:int=hub
 		var c:Dictionary=sites[h]
 		c.pop=counts[h]
+		retire(c,v)
 		if s._ticks>=c.next:
 			_survey(s,h,c)
 			c.next=s._ticks+480
@@ -391,13 +530,14 @@ func grow(s,k:int,v:Dictionary):
 				c.progress=0
 		else:c.vacant=0
 		if c.tier!=previous:
-			v.extra_beds+=c.houses*(EXTRA_BEDS[c.tier]-EXTRA_BEDS[previous])
+			v.extra_beds+=(c.houses+c.infill)*(EXTRA_BEDS[c.tier]-EXTRA_BEDS[previous])
 			v.extra_fields+=c.farms*(YIELD[c.tier]-YIELD[previous])
 			v.extra_stock+=STOCK[c.tier]-STOCK[previous]
 		c.radius=maxi(6 if c.pop>=9 else 5,RADIUS[c.tier])
 		c.wall=c.tier>=2 and "城防" in v.techs and c.towers>0
 		if previous!=c.tier:
 			c.next_field=0
+			if previous>c.tier:c.erase("trails")
 		if previous!=c.tier or old_role!=c.specialty:_civic(s,k,h)
 		_outskirts(s,k,h,c,v)
 		if previous!=c.tier:

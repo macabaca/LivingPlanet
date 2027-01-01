@@ -5,6 +5,7 @@ static var A=TAU/W
 static var R=1./A
 # Scale local models only. Terrain, cell coordinates, the planetary radius
 # and the distance between cells remain in simulation units.
+const VIEWS:=["近景","街区","全城","郊野","全球"]
 const RATIOS:=[1.,1.5,2.,3.,4.]
 const DEFAULT_RATIO:=2.
 static var ratio:=DEFAULT_RATIO

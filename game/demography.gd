@@ -31,12 +31,12 @@ func transfer(s, i:int, old:int, current:int) -> void:
 
 func prepare(v:Dictionary) -> void:
 	# merge leaves counters from newer saves intact.
-	v.merge({"shops":0,"extra_beds":0,"extra_stock":0,"extra_fields":0,"deliveries":0,"harvest":0.0,"farm_rate":0,"projects":{},"next_bids":{},
+	v.merge({"shops":0,"infill":0,"legacy":0,"extra_beds":0,"extra_stock":0,"extra_fields":0,"deliveries":0,"harvest":0.0,"farm_rate":0,"projects":{},"next_bids":{},
 		"growth":0,"next_parent":0,"forester":0,"pending_units":{},"storage":48,
 		"stress":0,"losses":0,"pressure_debt":0.0})
 
 func housing(v:Dictionary) -> int:
-	return v.get("extra_beds",0)+v.towns*6+v.houses*(5 if "木工" in v.techs else 4)
+	return v.get("extra_beds",0)+v.towns*6+(v.houses+v.get("infill",0))*(5 if "木工" in v.techs else 4)
 
 func _building_slots(k:int,land:int) -> int:
 	# Reserve open ground for paths, firewood, grazing and fallow land.
@@ -63,14 +63,14 @@ func supply_for(v:Dictionary)->int:
 
 # Internal ticks need only a number, not the complete interface report.
 func support(k:int,v:Dictionary)->int:
-	return mini(housing(v),mini(floori(soil.get(k,0)*0.01),supply_for(v)))
+	return mini(housing(v)+v.get("legacy",0),mini(floori(soil.get(k,0)*0.01),supply_for(v)))
 
 func capacity(s,k:int) -> Dictionary:
 	if k<0 or k>=s.villages.size():
 		return {"housing":0,"land":0,"food":0,"limit":0,"area":0,"reason":"无定居点",
 			"build_limit":0,"town_limit":0,"overload":0,"stress":0,"losses":0}
 	var v:Dictionary=s.villages[k]
-	var beds := housing(v)
+	var beds := housing(v)+int(v.get("legacy",0))
 	var land := floori(soil.get(k,0)*0.01)
 	var supply:=supply_for(v)
 	var limit:=mini(beds,mini(land,supply))
@@ -162,6 +162,7 @@ func births(s,k:int,v:Dictionary,limit:int=-1) -> void:
 	# The communal camp takes newcomers, but births wait for family housing.
 	if v.pop<2 or v.towns==0 or v.houses==0 or v.hunger>0 or v.food<8 or s.people.size()>=s.population_limit: return
 	if limit<0:limit=support(k,v)
+	if v.get("legacy",0):limit=mini(limit,housing(v))
 	if limit<=v.pop: return
 	# Accumulate opportunities, not children. A delivery requires two
 	# living adults at home, a free bed and three units of stored food.
@@ -211,7 +212,7 @@ func can_complete(v:Dictionary,k:int,kind:int) -> bool:
 	# district's budget; recheck it on arrival after border/terrain edits.
 	if kind==7: return can_expand(v,k)
 	var land:=floori(soil.get(k,0)*0.01)
-	if v.towns==0 or v.assets.size()>=_building_slots(k,land): return false
+	if v.towns==0 or v.assets.size()+v.get("infill",0)>=_building_slots(k,land): return false
 	if kind==4: return housing(v)<land
 	if kind in [5,6,8]: return v.stress==0 and v.pop<=land
 	return kind==3
@@ -225,13 +226,13 @@ func request(s,v:Dictionary,k:int,at:int,home:int=-1) -> int:
 	var pop:int=v.pop if v.towns==1 else c.pop
 	var land:=floori(soil.get(k,0)*0.01)
 	var demand:=mini(land,pop+maxi(3,ceili(pop*.12)))
-	var room:bool=v.assets.size()+v.projects.size()<_building_slots(k,land)
+	var room:bool=v.assets.size()+v.get("infill",0)+v.projects.size()<_building_slots(k,land)
 	if room and pop>0:
 		# At most one active construction project per seat.
 		var fields:int=c.farms*s.urban.YIELD[c.tier]
 		if c.farms<s.urban.FARMS[c.tier] and (fields==0 or fields*5<demand):return 3
 		var beds:int=s.urban.beds(c,v)
-		if c.houses<s.urban.HOUSES[c.tier] and beds<demand and housing(v)<land:return 4
+		if c.houses+c.get("infill",0)<s.urban.HOUSES[c.tier] and beds<demand and housing(v)<land:return 4
 		if v.food<v.pop and c.farms<s.urban.FARMS[c.tier] and fields*3<demand:return 3
 		if v.stress==0 and v.pop<=land:
 			if pop>=10 and c.barns==0:return 5
