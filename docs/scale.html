@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>万象星球 · 世界比例对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#092633;color:#fff9e8;font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(94vw,1280px,max(720px,calc(160vh - 346px)));margin:3vh auto}
+header,nav,footer{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+h1{font-size:clamp(20px,2vw,26px);letter-spacing:.06em;margin:0}
+small{color:#7ce0ce;font-size:14px;letter-spacing:.08em}p{margin:0;color:#badbd8;font-size:15px}
+nav{gap:6px}button{border:1px solid #507981;border-radius:10px;cursor:pointer;background:#164150;color:#fff9e8;padding:9px 17px;font:600 17px system-ui}
+button[aria-pressed=true]{background:#ffcb6a;color:#0b3040;border-color:#ffcb6a}button:hover{border-color:#fff9e8}
+figure{margin:18px 0;position:relative;overflow:hidden;border-radius:14px;aspect-ratio:8/5;background:#0e3947;--x:50%}
+img{position:absolute;width:100%;height:100%;user-select:none}#left{clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+input{width:100%;height:100%;position:absolute;inset:0;opacity:0;cursor:ew-resize;margin:0;touch-action:pan-y}
+figure:focus-within{outline:3px solid #7ce0ce}b{position:absolute;top:14px;padding:5px 14px;border-radius:8px;background:#092633e8}
+#divider{position:absolute;width:3px;top:0;bottom:0;left:var(--x);background:white;transform:translateX(-50%)}
+#divider:after{content:"‹ ›";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border:2px solid white;background:#092633;color:white;text-align:center;width:42px;line-height:42px;font:bold 24px/42px system-ui;border-radius:50%}
+strong{color:#ffcb6a}footer{gap:6px}footer p{font-size:14px}
+</style>
+<main>
+<header>
+<div><small>万象星球　·　碧原　·　种子 42</small><h1>世界比例对照</h1></div>
+<nav aria-label="右侧世界比例">
+<button data-id="1" aria-pressed="false">1.5×</button>
+<button data-id="2" aria-pressed="true">2×</button>
+<button data-id="3" aria-pressed="false">3×</button>
+<button data-id="4" aria-pressed="false">4×</button>
+</nav>
+</header>
+<figure>
+<img id="right" src="scale-2.png" alt="选定比例下的碧原">
+<img id="left" src="scale-0.png" alt="原始比例下的碧原">
+<b style="left:14px">1×</b><b id="value" style="right:14px;color:#ffcb6a">2×</b>
+<div id="divider"></div>
+<input type="range" aria-label="左侧原始比例的显示范围" min="0" max="100" value="50">
+</figure>
+<footer><p>拖动分隔线，比较同一存档、同一镜头下的实机画面。</p><p>游戏中按 <strong>R</strong> 切换比例，或按 <strong>Esc</strong> 直接选择。</p></footer>
+</main>
+<script>
+const range=document.querySelector('input')
+const buttons=document.querySelectorAll('button')
+range.oninput=()=>document.querySelector('figure').style.setProperty('--x',range.value+'%')
+for(const button of buttons){
+  button.onclick=()=>{
+    for(const option of buttons)option.setAttribute('aria-pressed',option===button)
+    document.querySelector('#right').src='scale-'+button.dataset.id+'.png'
+    document.querySelector('#value').textContent=button.textContent
+  }
+}
+</script>
+</html>

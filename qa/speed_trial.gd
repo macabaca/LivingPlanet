@@ -65,6 +65,10 @@ func run():
 	app.save_path=fixture
 	get_tree().root.add_child(app)
 	app.load_game()
+	for opt in args:
+		if opt.begins_with("ratio="):
+			app.G.set_ratio(opt.trim_prefix("ratio=").to_float())
+			print("world ratio=",app.G.ratio)
 	app.save_path="user://qa-sprint-%d.sav"%Time.get_ticks_usec()
 	if app.sim.SIZE!=4096 or app.sim.people.size()<31900:
 		printerr("FAIL need a populated 4096 planet")
