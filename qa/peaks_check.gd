@@ -76,6 +76,22 @@ func run():
 		await RenderingServer.frame_post_draw
 		root.get_texture().get_image().save_png("res://../qa/peaks_harbor.png")
 	app.stop_tracking()
+	var m=app.models
+	var hub:=port+2
+	var slot:int=m._cell_mesh[hub]
+	var before:Transform3D=m._groups[slot][m._slot[hub]]
+	var cap:int=s.population_limit
+	var tick:int=s._ticks
+	var count:int=m._groups[slot].size()
+	var base:float=m._batches[m.PIER].get_instance_transform(0).basis.x.length()
+	for n in [0,1,2,3,4]:
+		app.command("ratio_%d"%n)
+		app.sync_view(0.)
+		var current:Transform3D=m._groups[slot][m._slot[hub]]
+		check(current.origin==before.origin and m._groups[slot].size()==count,"hub position and count survive scale change")
+		check(is_equal_approx(current.basis.x.length()*G.ratio,before.basis.x.length()*2.),"building follows scale")
+		check(is_equal_approx(m._batches[m.PIER].get_instance_transform(0).basis.x.length()*G.ratio,base*2.),"dock follows scale")
+		check(s._ticks==tick and s.SIZE==1024 and s.population_limit==cap and s.people.size()==15,"scale preserves map, people and time")
 	var pack=app.land.builder
 	var summit:int=s._offset(center,0,-7)
 	check(pack.direction(0,249)==pack.direction(1024,249),"identical longitude seam")
@@ -84,11 +100,12 @@ func run():
 	for x in range(-6,7):
 		for z in range(-16,0):
 			cam.focus=Vector2(posmod(x,1024),256+z)
-			cam.distance=6.2
+			cam.distance=cam.minimum_distance()
 			cam.tilt=1.03
 			cam.orient()
 			var cell:=G.id(cam.position.normalized())
 			check(cam.position.length()>G.R+G.surface(s.elevation[cell],cell)+.25,"low camera clears cliffs")
+	app.command("ratio_2")
 	var neighbor:=summit+1023
 	var prev:float=G.surface(7,neighbor)
 	s.elevation[summit]=3

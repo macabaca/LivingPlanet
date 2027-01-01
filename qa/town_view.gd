@@ -41,6 +41,15 @@ func run():
 	await capture("view",287658,62.,.47)
 	await capture("country",marks[1],53.,.73)
 	await capture("town",best,17.,.91)
+	if args.has("scale"):
+		await capture("overview",best,23.,.62)
+		await capture("street",app.sim._offset(best,3,2),app.cam.minimum_distance(),.94)
+		app.command("menu")
+		await capture("scale_menu",best,23.,.62)
+		for n in [0,1,3,4,2]:
+			app.command("ratio_%d"%n)
+			await capture("ratio%d"%n,best,23.,.62)
+		await capture("new_close",app.sim._offset(best,1,2),7.,.8)
 	if args.has("page"):
 		var selected:=best
 		for h in app.sim.urban.sites:

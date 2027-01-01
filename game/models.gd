@@ -63,6 +63,7 @@ var _changed: Array[Array] = []
 var _detailed := {}
 var _distant := {}
 var _far := false
+var _ratio:=Globe.DEFAULT_RATIO
 var _poses := {}
 var tracked_id := 0
 var _hulls := {}
@@ -468,7 +469,9 @@ func rebuild(sim) -> void:
 	var full: bool = _world == null or sim.seed_value != _last_seed or sim.elapsed+sim._carry < _last or sim.objects.size()!=_cell_mesh.size() or sim.dirty_cells.has(-1)
 	_world = sim
 	_urban = sim.get("urban")
-	if full:_walls.field=-1
+	if full:
+		_walls.field=-1
+		_ratio=Globe.ratio
 	_navy = sim.get("navy")
 	var villages = sim.get("villages")
 	_villages = villages if villages is Array else []
@@ -591,7 +594,7 @@ func _make(i: int) -> void:
 			if level>=6:
 				jitter=0.
 				scale_factor*=.79
-				pos.y-=.21
+				pos.y-=.21*Globe.model_factor
 		3:
 			mesh_id = CROPS+int(_world._fields.get(i,100)>=100)
 		4:
@@ -612,6 +615,8 @@ func _make(i: int) -> void:
 				for dir in [Vector2i.DOWN,Vector2i.RIGHT,Vector2i.LEFT,Vector2i.UP]:
 					if layout.streets.has(_world._offset(i,dir.x,dir.y)):
 						angle=atan2(dir.x,dir.y)
+						# Keep the frontage within its cell while leaving a rear yard.
+						pos+=Vector3(dir.x,0,dir.y)*(.28*(1.-Globe.model_factor))
 						break
 				angle+=.025*((rand%7)-3)
 				scale_factor=.84+.014*(rand%12)
@@ -636,6 +641,11 @@ func _make(i: int) -> void:
 				scale_factor = .76 if mesh_id==MILL else .79
 		_:
 			return
+	# Keep vegetation readable as a canopy and fields recognizable as
+	# contiguous farmland even though the buildings are now smaller.
+	if kind==1:scale_factor*=1.+.40*(1.-Globe.model_factor)
+	elif kind==2:scale_factor*=1.+.56*(1.-Globe.model_factor)
+	elif kind==3:scale_factor*=1.+.88*(1.-Globe.model_factor)
 	if _stream and kind<=2 and _far:
 		scale_factor *= 1.0+0.038*(_stride-1)
 	if jitter:
@@ -645,7 +655,28 @@ func _make(i: int) -> void:
 	if mesh_id in [CAMP,MILL]:
 		_mills[i] = xf
 
+# Refresh just the resident instances on a view change. Leave the
+# simulation, terrain, cell arrays and the streaming queue intact.
+func _rescale():
+	_ratio=Globe.ratio
+	_walls.field=-1
+	_last=-1.
+	_mills.clear()
+	_poses.clear()
+	_hulls.clear()
+	_clear_selection()
+	var cells:=PackedInt32Array()
+	for k in SAILS:
+		cells.append_array(PackedInt32Array(_index[k]))
+		_index[k].clear()
+		_groups[k].clear()
+	for i in cells:
+		_cell_mesh[i]=-1
+		_make(i)
+	_upload()
+
 func animate(sim, dt: float) -> void:
+	if _ratio!=Globe.ratio:_rescale()
 	if _urban:_walls.refresh(sim,_normal,_distance,_palette)
 	if _stream and (_view_dirty or _queue_position<_sector_queue.size()):
 		_sync_view()
@@ -797,19 +828,24 @@ func _people(sim, dt: float, time: float) -> void:
 			_actor(sim,p,0,blend,time)
 		return
 	var distance := 23.0 if _distance<=0 else _distance
+	# Count the same residents at any ratio. Choose articulated models
+	# by apparent height, reserving a detailed slot for a tracked person.
 	var grade := 0 if distance < 29.0 else (1 if distance < 68.0 else 2)
+	var effective:=distance*Globe.ratio
+	var detail:=0 if effective<29. else (1 if effective<68. else 2)
+	var view_grade:=grade*3+detail
 	var indexed:=pop>=5000 and N>=1024
 	if indexed:
 		_update_bands(people)
 	var radius := minf(Globe.R*1.65,1.10*distance+7.0)
 	var shift := Vector2(wrapf(_focus.x-_start.x,-N*0.5,N*0.5)*_lon_scale,_focus.y-_start.y)
 	# Skip a scan frame budget only on a substantial camera jump.
-	var jump := not _sampled or grade!=_last_grade or tracked_id!=_last_track or shift.length_squared()>_radius*_radius*0.16 or absf(_radius-radius)>0.36*_radius
+	var jump := not _sampled or view_grade!=_last_grade or tracked_id!=_last_track or shift.length_squared()>_radius*_radius*0.16 or absf(_radius-radius)>0.36*_radius
 	if jump or _scan==0:
 		_scan=0
 		_start=_focus
 		_last_track=tracked_id
-		_last_grade=grade
+		_last_grade=view_grade
 		_radius=radius
 		_lon_scale=maxf(0.051,cos((_focus.y-Globe.MID_Z)*Globe.A))
 		_sampled=true
@@ -865,7 +901,7 @@ func _people(sim, dt: float, time: float) -> void:
 				_touched[p.id]=true
 				_visible.append(p)
 				slots-=1
-		_detailed_limit=mini(_visible.size(),[258,129,0][grade])
+		_detailed_limit=mini(_visible.size(),[258,129,0][detail])
 	# Detailed actors (and any tracked resident) animate every frame. The
 	# point-sized crowd retains its GPU slots and refreshes in four waves.
 	var points:=_batches[WALKER]
@@ -910,7 +946,8 @@ func _actor(sim, data: Dictionary, kind: int, blend: float, time: float) -> void
 	if sim.objects[cell] >= 4 or chopping or building:
 		var v := Vector3(target.x-roundf(target.x),0,target.z-roundf(target.z))
 		var radial := Vector3(sin(2.39*id),0,cos(2.39*id))
-		var radius := 0.47 if chopping or building else 0.874
+		var radius := (.52 if chopping or building else .78)*Globe.model_factor
+		if sim.objects[cell]==7:radius=1.34*Globe.model_factor
 		# Pick a level patch beside a coastal building rather than displaying
 		# a carrier standing in midair over a cliff or offshore.
 		if radius>0.5:
@@ -943,7 +980,8 @@ func _actor(sim, data: Dictionary, kind: int, blend: float, time: float) -> void
 		factor *= lerpf(0.72,1.0,minf(1.0,data.age/60.0))
 		if data.clan>=0 and data.clan<_villages.size() and id!=tracked_id:
 			factor*=lerpf(.94,.54,smoothstep(12.,63.,_villages[data.clan].get("pop",0)))
-	var root := Globe.wrap_transform(Transform3D(Basis(Vector3.UP,state.yaw).scaled(Vector3.ONE*factor),pos+Vector3.UP*bob))
+	var root := Globe.wrap_transform(Transform3D(Basis(Vector3.UP,state.yaw).scaled(Vector3.ONE*factor),pos+Vector3.UP*bob*factor*Globe.model_factor))
+	state.marker=root*Vector3.UP*(.45 if kind==0 else .55)
 	if kind == 0:
 		var color := _color(data.clan)
 		var leader: bool = data.clan>=0 and data.clan<_villages.size() and _villages[data.clan].get("leader_id",-1)==id
@@ -994,7 +1032,7 @@ func _dock(i: int, port: Dictionary, sim) -> void:
 	var berth := Globe.at(port.water)
 	var direction := berth-shore
 	direction.x = wrapf(direction.x,-N*0.5,N*0.5)
-	var base := shore+direction*0.93
+	var base := shore+direction*(.5+.43*Globe.model_factor)
 	var angle := atan2(direction.x,direction.y)
 	var pier := Globe.wrap_transform(Transform3D(Basis(Vector3.UP,angle),Vector3(base.x,Globe.SEA,base.y)))
 	_groups[PIER].append(pier)
@@ -1004,7 +1042,7 @@ func _dock(i: int, port: Dictionary, sim) -> void:
 	var end := pier * Vector3(0,0.223,-0.172)
 	var z := end-start
 	var x := pier.basis.x
-	var y := z.cross(x).normalized()
+	var y := z.cross(x).normalized()*Globe.model_factor
 	_groups[BRIDGE].append(Transform3D(Basis(x,y,z),(end+start)*0.5))
 
 func ship_position(id: int) -> Vector3:
@@ -1044,7 +1082,7 @@ func _fleet(sim, time: float, dt: float) -> void:
 		var boarding:bool = ship.get("boarding",false)
 		if boarding or (ship.get("leg",-1)==0 and not ship.get("returning",false)):
 			# Keep the ship moored clear of the dock during embarkation.
-			target+=dir*0.773*(1.0-float(ship.get("progress",0.0)))
+			target+=dir*(.773*Globe.model_factor)*(1.0-float(ship.get("progress",0.0)))
 		dir.x *= maxf(0.1,cos((target.y-Globe.MID_Z)*Globe.A))
 		var yaw := atan2(dir.x,dir.y)
 		if not _hulls.has(id):
