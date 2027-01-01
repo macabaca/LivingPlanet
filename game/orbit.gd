@@ -130,8 +130,11 @@ func on_globe(m:Vector2):
 	if disc<=0.: return Vector2.INF
 	return G.coords((o-d*(b+sqrt(disc))).normalized())
 
+func minimum_distance()->float:
+	return 6.2*G.model_factor
+
 func zoom(amount:float,mouse:Vector2,lock:bool):
-	goal=clampf(goal*pow(.815,amount),6.2,HOME*1.17)
+	goal=clampf(goal*pow(.815,amount),minimum_distance(),HOME*1.17)
 	anchor_mouse=mouse
 	anchor=on_globe(mouse)
 	anchored=not lock and anchor.is_finite() and amount>0. and goal<distance
@@ -180,6 +183,3 @@ func tick(dt:float,pan:Vector2):
 			target=focus
 			orient()
 		if absf(goal-distance)<.04: anchored=false
-
-
-

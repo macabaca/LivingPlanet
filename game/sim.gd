@@ -755,6 +755,7 @@ func _remove_person(index: int) -> void:
 
 const BUILD_FIELDS := ["", "", "", "farms", "houses", "barns", "towers", "towns", "shops"]
 const BUILD_COST := [0,0,0,2,4,6,9,12,3]
+const BUILD_TICKS := 36
 
 func _account(k: int, i: int, kind: int, delta: int) -> void:
 	var v: Dictionary = villages[k]
@@ -1280,7 +1281,7 @@ func _worker_tick(p: Dictionary,ticks:int=1) -> void:
 			return
 		_advance(p, ticks * (0.12 if is_river(i) else (0.16 if p.cargo else 0.20)))
 		if p.route.is_empty():
-			p.wait = 28 if p.build else _rng.randi_range(4,15)
+			p.wait = BUILD_TICKS if p.build else _rng.randi_range(4,15)
 			if p.job=="walk" and people.size()>=1200: p.wait=_rng.randi_range(21,48)
 	else:
 		_finish(p)

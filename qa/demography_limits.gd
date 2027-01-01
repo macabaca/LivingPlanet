@@ -41,6 +41,12 @@ func _init():
 	s.people[1].age=250
 	s._population.births(s,0,v)
 	expect(s.people.size()==p+1 and s.people.back().parents.size()==2 and v.food==42,"birth requires a real pair and food")
+	# A small household with spare food and beds still waits between births.
+	v.birth=0
+	for n in 10:s._population.births(s,0,v)
+	expect(s.people.size()==p+1,"family growth paced through the first ten seconds")
+	s._population.births(s,0,v)
+	expect(s.people.size()==p+2 and v.food==39,"eleventh second permits another birth without changing food cost")
 	var other=center+9
 	s._found(1,other,[])
 	s._set_object(other,7,1)

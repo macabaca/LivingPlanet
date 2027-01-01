@@ -9,6 +9,9 @@ var weighted := {}
 
 const BIOME_YIELD := [0,70,85,83,72,30,64,54,32,0,0,60]
 const GRACE_SECONDS := 30
+# Opportunities accrue once per simulated second. Preserve the previous
+# four-birth burst limit and the requirements for each individual child.
+const BIRTH_INTERVAL := 11
 
 func points(s,i:int) -> int:
 	if s.objects[i]==2 or not s._arable(i): return 0
@@ -162,12 +165,12 @@ func births(s,k:int,v:Dictionary,limit:int=-1) -> void:
 	if limit<=v.pop: return
 	# Accumulate opportunities, not children. A delivery requires two
 	# living adults at home, a free bed and three units of stored food.
-	v.birth = mini(32,v.birth+1+floori(v.pop/20.0))
-	if v.birth<8: return
+	v.birth = mini(4*BIRTH_INTERVAL,v.birth+1+floori(v.pop/20.0))
+	if v.birth<BIRTH_INTERVAL: return
 	var parents:Array=s.members[k].values()
 	var origin:=-1
 	var first:={}
-	var budget:=mini(floori(v.birth/8.0),limit-v.pop)
+	var budget:=mini(int(v.birth)/BIRTH_INTERVAL,limit-v.pop)
 	budget=mini(budget,s.population_limit-s.people.size())
 	for n in mini(parents.size(),32+budget*6):
 		if budget<=0 or v.food<8: break
@@ -188,7 +191,7 @@ func births(s,k:int,v:Dictionary,limit:int=-1) -> void:
 		if c.pressure>0:c.family=s._ticks+roundi(c.pressure*78./maxf(15.,c.pop))
 		c.pop+=1
 		v.food-=3
-		v.birth-=8
+		v.birth-=BIRTH_INTERVAL
 		v.growth+=1
 		s._spawn(k,origin,0)
 		s.people.back().parents=[first[origin],p.id]

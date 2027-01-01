@@ -3,6 +3,12 @@ static var W=256
 static var H=128
 static var A=TAU/W
 static var R=1./A
+# Scale local models only. Terrain, cell coordinates, the planetary radius
+# and the distance between cells remain in simulation units.
+const RATIOS:=[1.,1.5,2.,3.,4.]
+const DEFAULT_RATIO:=2.
+static var ratio:=DEFAULT_RATIO
+static var model_factor:=1./DEFAULT_RATIO
 const STEP=0.38
 static var MID_X=127.5
 static var MID_Z=63.5
@@ -61,11 +67,25 @@ static func frame(x:float,z:float)->Basis:
 static func wrap(p:Vector3)->Vector3:
 	return normal(p.x,p.z)*(R+p.y)
 
+static func set_ratio(value:float):
+	ratio=value if value in RATIOS else DEFAULT_RATIO
+	model_factor=1./ratio
+
+static func model_scale(z:float)->float:
+	return model_factor*clampf(cos((MID_Z-z)*A)*1.55,.32,1.)
+
 static func wrap_transform(t:Transform3D)->Transform3D:
-	var p=t.origin
-	var axes=frame(p.x,p.z)
-	var factor=clampf(cos((MID_Z-p.z)*A)*1.55,.32,1.)
-	return Transform3D(axes*t.basis.scaled(Vector3.ONE*factor),axes.y*(R+p.y))
+	# Reuse the latitude cosine for both the surface normal and the
+	# polar width correction in this per-instance path.
+	var p:=t.origin
+	var lon:float=(p.x-MID_X)*A
+	var lat:float=(MID_Z-p.z)*A
+	var east:=Vector3(cos(lon),0.,-sin(lon))
+	var c:=cos(lat)
+	var up:=Vector3(-east.z*c,sin(lat),east.x*c)
+	var axes:=Basis(east,up,east.cross(up))
+	var factor:=model_factor*clampf(c*1.55,.32,1.)
+	return Transform3D(axes*t.basis.scaled(Vector3.ONE*factor),up*(R+p.y))
 
 static func coords(n: Vector3)->Vector2:
 	return Vector2(atan2(n.x,n.z)/A+MID_X,MID_Z-asin(clampf(n.y,-1.,1.))/A)

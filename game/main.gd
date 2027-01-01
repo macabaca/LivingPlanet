@@ -4,7 +4,7 @@ const ACTS=["inspect","raise","lower","trees","rain","bolt","people"]
 const SFX={"raise":"lift","lower":"dip","rain":"rain","trees":"leaf","people":"settle","bolt":"bolt"}
 const VESSEL_NAMES={"explore":"探索船","trade":"商船","settle":"移民船","war":"战船"}
 const SHIP_ID=-1000000000
-const SHORTCUTS={KEY_G:"focus_country",KEY_PAGEUP:"previous_land",KEY_PAGEDOWN:"next_land",KEY_F:"fleet",KEY_B:"borders",KEY_V:"routes",KEY_N:"nations",KEY_SPACE:"pause",KEY_TAB:"speed",KEY_HOME:"home",KEY_BRACKETLEFT:"smaller",KEY_BRACKETRIGHT:"larger",KEY_F1:"help",KEY_F5:"save",KEY_F9:"read",KEY_F11:"fullscreen",KEY_L:"history",KEY_M:"mute",KEY_H:"hide"}
+const SHORTCUTS={KEY_R:"ratio_next",KEY_G:"focus_country",KEY_PAGEUP:"previous_land",KEY_PAGEDOWN:"next_land",KEY_F:"fleet",KEY_B:"borders",KEY_V:"routes",KEY_N:"nations",KEY_SPACE:"pause",KEY_TAB:"speed",KEY_HOME:"home",KEY_BRACKETLEFT:"smaller",KEY_BRACKETRIGHT:"larger",KEY_F1:"help",KEY_F5:"save",KEY_F9:"read",KEY_F11:"fullscreen",KEY_L:"history",KEY_M:"mute",KEY_H:"hide"}
 var save_path="user://planet.sav"
 # Between presenting the scene and reading the next world state the
 # simulation exclusively owns the model. Fence on access, including input
@@ -531,6 +531,14 @@ func country_lands()->Array:
 
 func command(key:String):
 	if key not in ["mute","save"]: sound("click")
+	if key.begins_with("ratio_"):
+		var n:int=(G.RATIOS.find(G.ratio)+1)%G.RATIOS.size() if key=="ratio_next" else key.trim_prefix("ratio_").to_int()
+		if n<0 or n>=G.RATIOS.size():return
+		show_page("")
+		G.set_ratio(G.RATIOS[n])
+		cam.goal=maxf(cam.minimum_distance(),cam.goal)
+		hud.toast("世界比例  %s×   ·   R 切换"%str(G.ratio))
+		return
 	if key.begins_with("realm"):
 		focus_country(key.trim_prefix("realm").to_int())
 		return
@@ -728,7 +736,7 @@ func stop_tracking():
 
 func ship_pos(ship:Dictionary)->Vector3:
 	var displayed=models.ship_position(ship.id)
-	return displayed if displayed!=Vector3.ZERO else G.wrap(Vector3(ship.x,.76,ship.z))
+	return displayed if displayed!=Vector3.ZERO else G.wrap(Vector3(ship.x,G.SEA+.67*G.model_scale(ship.z),ship.z))
 
 func actor_pos(actor:Dictionary)->Vector3:
 	if actor.get("aboard",0)>0:
@@ -736,10 +744,10 @@ func actor_pos(actor:Dictionary)->Vector3:
 		if not vessel.is_empty():return ship_pos(vessel)
 	var id:int=actor.id if actor.has("clan") else -actor.id-1
 	if models._poses.has(id):
-		return G.wrap(models._poses[id].pos+Vector3.UP*.45)
+		return models._poses[id].marker
 	var at:int=sim._cell(actor)
 	var ground:float=maxf(G.SEA,G.surface(sim.elevation[at],at)) if at>=0 and at<sim.CELLS else G.SEA
-	return G.wrap(Vector3(actor.x,ground+0.74,actor.z))
+	return G.wrap(Vector3(actor.x,ground+.42*G.model_scale(actor.z),actor.z))
 
 func inspect(m:Vector2):
 	if realm_id>=0 and atlas.visible:
@@ -758,7 +766,7 @@ func inspect(m:Vector2):
 		return
 	realm_id=-1
 	var clicked=-1
-	var pick_range=clampf(355./cam.distance,7.,35.)
+	var pick_range=clampf(355.*G.model_factor/cam.distance,7.,35.)
 	for vessel in sim.navy.ships:
 		var pos=ship_pos(vessel)
 		if not atlas._front(pos):continue
@@ -780,7 +788,7 @@ func inspect(m:Vector2):
 	if borders and cam.distance>38. and target>=0 and sim.territory[target]>=0:
 		command("nation%d"%sim.territory[target])
 		return
-	var nearest=clampf(520./cam.distance,12.,41.)
+	var nearest=clampf(520.*G.model_factor/cam.distance,10.,41.)
 	for group in [sim.people,sim.animals]:
 		for p in group:
 			var pos=actor_pos(p)
@@ -900,7 +908,7 @@ func save_game():
 	_clock_usec=0
 	flush_water()
 	sim.navy.refresh_map(sim)
-	var content={"format":5,"borders":borders,"routes":routes,"world":sim.dump(false),"history":history,"focus":cam.focus,"distance":cam.distance,"tilt":cam.tilt,"speed":speed}
+	var content={"format":5,"borders":borders,"routes":routes,"world":sim.dump(false),"history":history,"focus":cam.focus,"ratio":G.ratio,"distance":cam.distance,"tilt":cam.tilt,"speed":speed}
 	var temp=save_path+".tmp"
 	var f=FileAccess.open(temp,FileAccess.WRITE)
 	if f:
@@ -927,6 +935,7 @@ func load_game():
 	if previewing: end_preview()
 	if water_job: end_water()
 	sim.restore(data.world,false)
+	G.set_ratio(float(data.get("ratio",G.DEFAULT_RATIO)))
 	setup_size()
 	borders=data.get("borders",true)
 	routes=data.get("routes",true)
@@ -940,7 +949,7 @@ func load_game():
 	reset_view()
 	cam.target=data.focus
 	cam.focus=cam.target
-	cam.goal=data.distance
+	cam.goal=maxf(cam.minimum_distance(),data.distance)
 	cam.distance=cam.goal
 	cam.tilt=data.tilt
 	speed=data.speed

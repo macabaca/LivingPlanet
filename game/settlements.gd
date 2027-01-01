@@ -372,7 +372,9 @@ func grow(s,k:int,v:Dictionary):
 			if previous>1:ready=ready and "文字" in v.techs
 			if previous==3:ready=ready and "城防" in v.techs and c.towers>0
 			var cost:int=COST[previous]
-			if ready:c.progress=mini(100,c.progress+clampi((c.score-MIN_SCORE[previous])/3+6,6,24))
+			if ready:
+				var gain:=clampi((c.score-MIN_SCORE[previous])/3+6,6,24)
+				c.progress=mini(100,c.progress+roundi(gain*.75))
 			else:c.progress=maxi(0,c.progress-3)
 			if ready and c.progress>=100 and v.wood>=cost+s._committed_wood(v):
 				v.wood-=cost

@@ -43,16 +43,29 @@ func run():
 	t=planet._ticks
 	for i in 8:await process_frame
 	check(t==planet._ticks and app.page=="menu","menu freezes the clock")
-	app.command("resume")
+	check(app.G.ratio==2.,"new game defaults to double world scale")
+	var choice:Button
+	for button in app.panels.page.get_children():
+		if button is Button and button.text==str(4.)+"×":choice=button
+	if choice:choice.pressed.emit()
+	check(app.G.ratio==4. and app.page=="" and planet._ticks==t,"menu changes only the view")
+	if app.page!="":app.command("resume")
 	await submitted()
 	app.command("save")
 	t=planet._ticks
 	var people:=hash(planet.people)
 	check(FileAccess.file_exists(app.save_path) and app._sim_task==-1,"capture between steps")
 	await submitted()
+	var key:=InputEventKey.new()
+	key.keycode=KEY_R
+	key.pressed=true
+	app._input(key)
+	check(app.G.ratio==1. and app._sim_task==-1,"R wraps to original scale between steps")
+	await submitted()
 	app.load_game()
 	app.speed=0.
 	check(app.sim._ticks==t and hash(app.sim.people)==people,"reload in flight")
+	check(app.G.ratio==4. and app.cam.minimum_distance()==1.55,"world scale survives a saved game")
 	app.command("5x")
 	await submitted()
 	app.tool="trees"

@@ -3,7 +3,8 @@ param(
     [ValidateRange(1,300)][int]$Seconds = 20,
     [ValidateRange(32000,64000)][int]$Population = 32000,
     [switch]$City,
-    [switch]$MakeFixture
+    [switch]$MakeFixture,
+    [ValidateSet("1","1.5","2","3","4")][string]$Ratio
 )
 # Use the Windows release template and a test-only entry point. The shipping
 # executable and the user's manual save slot are never opened for writing.
@@ -44,9 +45,20 @@ Invoke-PlanetEngine @('--headless','--path',$project,'--import') 'import'
 Invoke-PlanetEngine @('--headless','--path',$project,'--export-release','Windows Desktop','../MeasuredPlanet.exe') 'export'
 $argumentList = "--audio-driver Dummy --resolution 1280x800 --disable-vsync --log-file ""$log"" -- $Seconds $Population"
 if ($City) { $argumentList += ' city' }
+if ($Ratio) { $argumentList += " ratio=$Ratio" }
 $process = Start-Process -FilePath (Join-Path $work 'MeasuredPlanet.exe') -ArgumentList $argumentList -WindowStyle Hidden -PassThru
-$process.WaitForExit()
+# Windows retains the high-water mark while the process is alive. Include
+# archive loading in both peak working set and process CPU time.
+$peak = 0L
+$cpu = 0.0
+while (!$process.WaitForExit(500)) {
+    $process.Refresh()
+    if ($process.HasExited) { break }
+    $peak = [Math]::Max($peak, $process.PeakWorkingSet64)
+    $cpu = $process.TotalProcessorTime.TotalSeconds
+}
 Get-Content -LiteralPath $log
+'Peak working set {0:N1} MiB, process CPU time {1:N2} s (sampled every 500 ms)' -f ($peak / 1MB),$cpu
 if ($process.ExitCode -or (Select-String -Path $log -Pattern 'ERROR:|^FAIL ' -Quiet) -or
     !(Select-String -Path $log -Pattern '^ground people=' -Quiet) -or
     ($City -and !(Select-String -Path $log -Pattern '^city people=' -Quiet))) {

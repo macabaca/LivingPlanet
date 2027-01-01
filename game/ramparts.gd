@@ -114,7 +114,10 @@ func _line(j:int,a:Vector3,b:Vector3,tint:Color,sy:=1.):
 	var up:=(a+b).normalized()
 	var z:=x.cross(up).normalized()
 	var y:=z.cross(x).normalized()
-	chunks[j].append(Transform3D(Basis(x,y*sy,z),(a+b)*.5))
+	# Spans still connect the original endpoints. Only the cross-section
+	# shrinks. The street surface keeps its original ground clearance.
+	var height:=sy*G.model_factor if j==SEGMENT else sy
+	chunks[j].append(Transform3D(Basis(x,y*height,z*G.model_factor),(a+b)*.5))
 	tints[j].append(tint)
 
 func _ground(s,i:int)->bool:
@@ -155,16 +158,16 @@ func _ring(s,layout,mask:Dictionary,tint:Color,inner:bool):
 				var x:=up.cross(G.world(b,0)-G.world(a,0)).normalized()
 				var axis:=Basis(x,up,x.cross(up))
 				if gate:
-					chunks[GATE].append(Transform3D(axis.scaled_local(Vector3(.89,tall,1)),pos))
+					chunks[GATE].append(Transform3D(axis.scaled_local(Vector3(.89,tall,1)*G.model_factor),pos))
 					tints[GATE].append(tint)
 				elif pos.distance_squared_to(last_tower)>5. and (a+b+layout.key)%4==0 and not layout.streets.has(a):
 					last_tower=pos
-					chunks[TOWER].append(Transform3D(axis.scaled_local(Vector3(1,tall,1)),pos))
+					chunks[TOWER].append(Transform3D(axis.scaled_local(Vector3(1,tall,1)*G.model_factor),pos))
 					tints[TOWER].append(tint)
 			for i in range(0,cuts.size()-1,2):
 				var p:Vector3=cuts[i]
 				var q:Vector3=cuts[i+1]
 				var along:=(q-p).normalized()
-				if openings[i]:p+=along*.32
-				if openings[i+1]:q-=along*.32
+				if openings[i]:p+=along*(.32*G.model_factor)
+				if openings[i+1]:q-=along*(.32*G.model_factor)
 				_line(SEGMENT,p,q,tint,tall)

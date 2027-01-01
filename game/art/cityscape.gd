@@ -204,7 +204,8 @@ static func rampart(style:int):
 		p.box(Vector3(0,.727,0),Vector3(1.106,.23,.372),CHALK)
 		_hip(p,Vector3.UP*.867,.636,.291,.301,SLATE)
 		return p
-	p.box(Vector3(0,-.203,0),Vector3(1.027,.719,.196),BASE)
+	# Sink the footing below a full terrain step on the downhill side.
+	p.box(Vector3(0,-.485,0),Vector3(1.027,1.283,.196),BASE)
 	p.box(Vector3(0,.307,0),Vector3(1.027,.321,.167),CHALK)
 	p.box(Vector3(0,.461,0),Vector3(1.031,.073,.213),BASE)
 	for j in 4:p.box(Vector3(.25*j-.375,.532,0),Vector3(.136,.142,.185),MILK)

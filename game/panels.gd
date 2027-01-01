@@ -2,6 +2,7 @@ extends CanvasLayer
 
 signal action(key: String)
 
+const G=preload("res://globe.gd")
 const Emblem = preload("res://ui/insignia.gd")
 const TerritoryMap = preload("res://ui/territory_map.gd")
 const Signs = preload("res://ui/signs.gd")
@@ -264,12 +265,18 @@ func _menu() -> void:
 	_button("quit","退出游戏",228,371,180,58)
 	_text(page,"星球种子  %d" % world.seed_value,34,446,377,31,16,SOFT)
 	_text(page,"F5 保存   ·   F9 读取   ·   F11 全屏",34,477,377,31,16,SOFT)
-	_text(page,"创建星球",451,105,280,33,20,MINT,true)
-	var card := _box(page,451,151,387,366,NIGHT,17)
-	for i in 3:
-		_sprite(card,["raise","forest","house"][i],21,19+88*i,54)
-		_text(card,["重塑陆海","调节气候","安置生命"][i],93,14+88*i,257,34,19,CREAM,true)
-		_text(card,["随机探索，或输入种子重访地貌","改变气温、降水、河流与植被","自由居民、无人或纯海洋，任选开局"][i],93,47+88*i,285,30,16,SOFT)
+	_text(page,"世界比例",451,105,220,33,20,MINT,true)
+	_text(page,"按 R 切换",738,105,100,33,16,SOFT,false,true)
+	for n in G.RATIOS.size():
+		var value:float=G.RATIOS[n]
+		_button("ratio_%d"%n,str(value)+"×",451+79*n,151,71,62,G.ratio==value)
+	_text(page,"倍率越高，人物和建筑越小，镜头能推得越近。",451,226,394,29,16,CREAM)
+	_text(page,"比例随存档保存，地图尺寸与人口上限不变。",451,257,394,29,16,SOFT)
+	_text(page,"创建星球",451,306,280,33,20,MINT,true)
+	var card := _box(page,451,351,387,166,NIGHT,17)
+	_sprite(card,"forest",18,17,53)
+	_text(card,"重塑陆海、气候与植被",87,13,286,33,19,CREAM,true)
+	_text(card,"随机探索，或输入种子重访地貌",87,43,288,31,16,SOFT)
 	_button("creator","打开世界生成器",471,439,347,58)
 
 func _confirm(key: String) -> void:
@@ -287,7 +294,7 @@ func _help() -> void:
 		["左键拖动","观察模式下转动星球"],
 		["单击 / 双击","单击跟随居民或动物，点空地取消。双击地表放大"],
 		["右键拖动","使用任意工具时移动视角"],
-		["滚轮","缩放镜头，按住 Ctrl 调整俯仰"],
+		["滚轮 / R","滚轮缩放，Ctrl 调整俯仰，R 切换世界比例"],
 		["W A S D / Q E","转动星球，Q 和 E 同 A 和 D"],
 		["Home / G","返回全球视角 / 切换国家版图聚焦"],
 		["空格 / Tab","暂停或继续 / 切换速度"],

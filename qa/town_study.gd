@@ -76,7 +76,7 @@ func _init():
 	var marks:=[]
 	for t in range(0,duration,30):
 		s.step(mini(duration-t,30))
-		if t%120==0 or t+30==570 or t+30>=duration or s.people.size()>=s.population_limit-4:marks=census()
+		if t%120==0 or t+30==570 or t+30==660 or t+30>=duration or s.people.size()>=s.population_limit-4:marks=census()
 		if args.has('full') and s.people.size()>=s.population_limit-4:break
 	if not args.has("nosave"):
 		var f=FileAccess.open("res://../qa/"+tag+".sav",FileAccess.WRITE)
