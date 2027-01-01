@@ -38,6 +38,28 @@ func run():
 	app.hud.hide()
 	app.atlas.hide()
 	var best:int=marks[0] if args.size()<2 else int(args[1])
+	if args.has("growth"):
+		var group:=tag
+		for seconds in [150,390,660,870,960]:
+			tag=group+str(seconds) if seconds!=960 else group
+			app.save_path="res://../qa/"+tag+".sav"
+			app.load_game()
+			app.save_path="user://qa-urban-%s.sav"%Time.get_ticks_usec()
+			app.speed=0.
+			app.hud.hide()
+			app.atlas.hide()
+			var world=app.sim
+			if not world.urban.sites.has(best):continue
+			var c:Dictionary=world.urban.sites[best]
+			var v:Dictionary=world.villages[world.owners[best]]
+			var traces:=0
+			for value in c.get("trails",{}).values():
+				if value>=4:traces+=1
+			print("seconds=",seconds," name=",v.name," tier=",c.tier," pop=",c.pop," houses=",c.houses," infill=",c.infill," beds=",world.urban.beds(c,v)," shops=",c.shops," fields=",c.farms," trails=",traces)
+			await capture("growth",best,16.,.88)
+		await capture("low",app.sim._offset(best,1,2),8.,1.06)
+		app.finish()
+		return
 	await capture("view",287658,62.,.47)
 	await capture("country",marks[1],53.,.73)
 	await capture("town",best,17.,.91)
@@ -46,9 +68,8 @@ func run():
 		await capture("street",app.sim._offset(best,3,2),app.cam.minimum_distance(),.94)
 		app.command("menu")
 		await capture("scale_menu",best,23.,.62)
-		for n in [0,1,3,4,2]:
-			app.command("ratio_%d"%n)
-			await capture("ratio%d"%n,best,23.,.62)
+		app.command("zoom_2")
+		await capture("district",best,12.,.85)
 		await capture("new_close",app.sim._offset(best,1,2),7.,.8)
 	if args.has("page"):
 		var selected:=best
