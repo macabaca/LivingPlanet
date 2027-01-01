@@ -46,9 +46,9 @@ func run():
 	check(app.G.ratio==2.,"new game defaults to double world scale")
 	var choice:Button
 	for button in app.panels.page.get_children():
-		if button is Button and button.text==str(4.)+"×":choice=button
+		if button is Button and button.text=="街区":choice=button
 	if choice:choice.pressed.emit()
-	check(app.G.ratio==4. and app.page=="" and planet._ticks==t,"menu changes only the view")
+	check(app.G.ratio==2. and app.cam.goal==8. and app.page=="" and planet._ticks==t,"menu changes only the view")
 	if app.page!="":app.command("resume")
 	await submitted()
 	app.command("save")
@@ -60,12 +60,12 @@ func run():
 	key.keycode=KEY_R
 	key.pressed=true
 	app._input(key)
-	check(app.G.ratio==1. and app._sim_task==-1,"R wraps to original scale between steps")
+	check(app.G.ratio==2. and app.cam.goal==app.cam.minimum_distance() and app._sim_task==-1,"R moves the camera without scaling the world")
 	await submitted()
 	app.load_game()
 	app.speed=0.
 	check(app.sim._ticks==t and hash(app.sim.people)==people,"reload in flight")
-	check(app.G.ratio==4. and app.cam.minimum_distance()==1.55,"world scale survives a saved game")
+	check(app.G.ratio==2. and app.cam.minimum_distance()==3.1,"world units remain stable on load")
 	app.command("5x")
 	await submitted()
 	app.tool="trees"

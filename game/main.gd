@@ -4,7 +4,7 @@ const ACTS=["inspect","raise","lower","trees","rain","bolt","people"]
 const SFX={"raise":"lift","lower":"dip","rain":"rain","trees":"leaf","people":"settle","bolt":"bolt"}
 const VESSEL_NAMES={"explore":"探索船","trade":"商船","settle":"移民船","war":"战船"}
 const SHIP_ID=-1000000000
-const SHORTCUTS={KEY_R:"ratio_next",KEY_G:"focus_country",KEY_PAGEUP:"previous_land",KEY_PAGEDOWN:"next_land",KEY_F:"fleet",KEY_B:"borders",KEY_V:"routes",KEY_N:"nations",KEY_SPACE:"pause",KEY_TAB:"speed",KEY_HOME:"home",KEY_BRACKETLEFT:"smaller",KEY_BRACKETRIGHT:"larger",KEY_F1:"help",KEY_F5:"save",KEY_F9:"read",KEY_F11:"fullscreen",KEY_L:"history",KEY_M:"mute",KEY_H:"hide"}
+const SHORTCUTS={KEY_R:"zoom_next",KEY_G:"focus_country",KEY_PAGEUP:"previous_land",KEY_PAGEDOWN:"next_land",KEY_F:"fleet",KEY_B:"borders",KEY_V:"routes",KEY_N:"nations",KEY_SPACE:"pause",KEY_TAB:"speed",KEY_HOME:"home",KEY_BRACKETLEFT:"smaller",KEY_BRACKETRIGHT:"larger",KEY_F1:"help",KEY_F5:"save",KEY_F9:"read",KEY_F11:"fullscreen",KEY_L:"history",KEY_M:"mute",KEY_H:"hide"}
 var save_path="user://planet.sav"
 # Between presenting the scene and reading the next world state the
 # simulation exclusively owns the model. Fence on access, including input
@@ -102,6 +102,18 @@ func _ready():
 	sfx.volume_db=-7.
 	if DisplayServer.get_name()!="headless": music.play()
 	open_generator(false)
+	if "--ximu" in OS.get_cmdline_user_args():
+		var early:bool="--early" in OS.get_cmdline_user_args()
+		var demo:=OS.get_executable_path().get_base_dir().path_join("XimuVillage.sav" if early else "Ximu.sav")
+		if FileAccess.file_exists(demo):
+			save_path=demo
+			load_game()
+			save_path="user://ximu-early.sav" if early else "user://ximu-progress.sav"
+			var city:int=roundi(cam.focus.y)*sim.SIZE+roundi(cam.focus.x)
+			if sim.urban.sites.has(city):
+				var place:Dictionary=sim.urban.sites[city]
+				print("Ximu sample loaded: residents=",place.pop," homes=",place.houses+place.infill," speed=",speed," focus=",cam.focus)
+			hud.toast("西木 · 示例星球   空格继续   F5 使用独立存档")
 
 func finish():
 	if closing: return
@@ -531,13 +543,18 @@ func country_lands()->Array:
 
 func command(key:String):
 	if key not in ["mute","save"]: sound("click")
-	if key.begins_with("ratio_"):
-		var n:int=(G.RATIOS.find(G.ratio)+1)%G.RATIOS.size() if key=="ratio_next" else key.trim_prefix("ratio_").to_int()
-		if n<0 or n>=G.RATIOS.size():return
+	if key.begins_with("zoom_"):
+		var stops:=[cam.minimum_distance(),8.,19.,minf(58.,cam.HOME*.7),cam.HOME]
+		var n:int=key.trim_prefix("zoom_").to_int()
+		if key=="zoom_next":
+			n=4
+			for j in stops.size():
+				if stops[j]<cam.goal-.2:n=j
+		if n<0 or n>=stops.size():return
 		show_page("")
-		G.set_ratio(G.RATIOS[n])
-		cam.goal=maxf(cam.minimum_distance(),cam.goal)
-		hud.toast("世界比例  %s×   ·   R 切换"%str(G.ratio))
+		cam.anchored=false
+		cam.goal=stops[n]
+		hud.toast("观察距离  "+G.VIEWS[n]+"   ·   R 切换")
 		return
 	if key.begins_with("realm"):
 		focus_country(key.trim_prefix("realm").to_int())
@@ -908,7 +925,7 @@ func save_game():
 	_clock_usec=0
 	flush_water()
 	sim.navy.refresh_map(sim)
-	var content={"format":5,"borders":borders,"routes":routes,"world":sim.dump(false),"history":history,"focus":cam.focus,"ratio":G.ratio,"distance":cam.distance,"tilt":cam.tilt,"speed":speed}
+	var content={"format":5,"borders":borders,"routes":routes,"world":sim.dump(false),"history":history,"focus":cam.focus,"distance":cam.distance,"tilt":cam.tilt,"speed":speed}
 	var temp=save_path+".tmp"
 	var f=FileAccess.open(temp,FileAccess.WRITE)
 	if f:
@@ -935,7 +952,7 @@ func load_game():
 	if previewing: end_preview()
 	if water_job: end_water()
 	sim.restore(data.world,false)
-	G.set_ratio(float(data.get("ratio",G.DEFAULT_RATIO)))
+	G.set_ratio(G.DEFAULT_RATIO)
 	setup_size()
 	borders=data.get("borders",true)
 	routes=data.get("routes",true)

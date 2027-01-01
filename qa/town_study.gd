@@ -21,7 +21,7 @@ func census():
 	for v in s.villages:
 		if v.pop<=0:continue
 		capitals+=1
-		houses+=v.houses
+		houses+=v.houses+v.get("infill",0)
 		fields+=v.farms
 		for h in v.hubs:
 			seats.append(h)
@@ -77,6 +77,10 @@ func _init():
 	for t in range(0,duration,30):
 		s.step(mini(duration-t,30))
 		if t%120==0 or t+30==570 or t+30==660 or t+30>=duration or s.people.size()>=s.population_limit-4:marks=census()
+		if args.has("stages") and t+30 in [150,390,660,870]:
+			var snap:=FileAccess.open("res://../qa/"+tag+str(t+30)+".sav",FileAccess.WRITE)
+			snap.store_var({"format":5,"borders":false,"routes":false,"world":s.dump(false),"history":[],"focus":Vector2(marks[0]%width,marks[0]/width),"distance":21.,"tilt":.75,"speed":0.,"marks":marks})
+			snap.close()
 		if args.has('full') and s.people.size()>=s.population_limit-4:break
 	if not args.has("nosave"):
 		var f=FileAccess.open("res://../qa/"+tag+".sav",FileAccess.WRITE)

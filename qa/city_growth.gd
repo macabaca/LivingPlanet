@@ -54,7 +54,7 @@ func _init():
 	var urban=s.urban
 	var core:Dictionary=urban.sites[H]
 	core.tier=3
-	# Enough spare housing to make short journeys worthwhile.
+	# The former eleven houses no longer accommodate a city of 195.
 	for n in 7:s._set_object(H+n+512*2-3,4,0)
 	expect(not urban.apart(s,s._offset(H,-18,0)) and not s._site(H+20,7) and s._site(H+22,7),"spacing including longitude seam")
 	village(NEAR,24)
@@ -66,6 +66,12 @@ func _init():
 	v.wood=60
 	v.food=300
 	v.stability=85
+	urban.reindex(s,0)
+	urban.grow(s,0,v)
+	expect(urban.beds(core,v)<core.pop and not s.people.any(func(p):return p.target==H and s._cell(p)==NEAR and p.active),"overcrowded cities cannot receive migrants")
+	for dz in range(-4,-1):
+		for dx in range(-3,4):s._set_object(s._offset(H,dx,dz),4,0)
+	expect(urban.beds(core,v)>core.pop,"additional dwellings free up housing")
 	for n in 16:
 		s._ticks+=60
 		s.elapsed=s._ticks*.1

@@ -265,13 +265,12 @@ func _menu() -> void:
 	_button("quit","退出游戏",228,371,180,58)
 	_text(page,"星球种子  %d" % world.seed_value,34,446,377,31,16,SOFT)
 	_text(page,"F5 保存   ·   F9 读取   ·   F11 全屏",34,477,377,31,16,SOFT)
-	_text(page,"世界比例",451,105,220,33,20,MINT,true)
+	_text(page,"观察距离",451,105,220,33,20,MINT,true)
 	_text(page,"按 R 切换",738,105,100,33,16,SOFT,false,true)
-	for n in G.RATIOS.size():
-		var value:float=G.RATIOS[n]
-		_button("ratio_%d"%n,str(value)+"×",451+79*n,151,71,62,G.ratio==value)
-	_text(page,"倍率越高，人物和建筑越小，镜头能推得越近。",451,226,394,29,16,CREAM)
-	_text(page,"比例随存档保存，地图尺寸与人口上限不变。",451,257,394,29,16,SOFT)
+	for n in G.VIEWS.size():
+		_button("zoom_%d"%n,G.VIEWS[n],451+79*n,151,71,62)
+	_text(page,"从屋檐下到整颗星球，滚轮可微调远近。",451,226,394,29,16,CREAM)
+	_text(page,"建筑、居民和城墙保持相同的相对大小。",451,257,394,29,16,SOFT)
 	_text(page,"创建星球",451,306,280,33,20,MINT,true)
 	var card := _box(page,451,351,387,166,NIGHT,17)
 	_sprite(card,"forest",18,17,53)
@@ -294,7 +293,7 @@ func _help() -> void:
 		["左键拖动","观察模式下转动星球"],
 		["单击 / 双击","单击跟随居民或动物，点空地取消。双击地表放大"],
 		["右键拖动","使用任意工具时移动视角"],
-		["滚轮 / R","滚轮缩放，Ctrl 调整俯仰，R 切换世界比例"],
+		["滚轮 / R","滚轮缩放，Ctrl 调整俯仰，R 切换观察距离"],
 		["W A S D / Q E","转动星球，Q 和 E 同 A 和 D"],
 		["Home / G","返回全球视角 / 切换国家版图聚焦"],
 		["空格 / Tab","暂停或继续 / 切换速度"],
@@ -660,7 +659,7 @@ func _nations() -> void:
 				if not local_counts.has(id):local_counts[id]=urban.census(world,id)
 				var c:Dictionary=urban.sites[hub]
 				var impact:="强" if c.pressure>=40 else ("中" if c.pressure>=18 else ("弱" if c.pressure else "低"))
-				cells=[v.name,urban.title(hub),_coord(hub),local_counts[id][hub],urban.beds(c,v),c.farms,impact]
+				cells=[v.name,urban.title(hub),_coord(hub),local_counts[id][hub],urban.beds(c,v)+c.get("legacy",0),c.farms,impact]
 			else:cells=[v.name,"首都" if hub==v.center else "聚落 %d"%(i+1),_coord(hub),"—","—","—","—"]
 		for j in cells.size():
 			var color := CREAM
@@ -688,7 +687,7 @@ func _town(h:int):
 	var valid:bool=c.pressure>0 and u.sites.has(focus)
 	_sheet(880,624,"%s  ·  %s"%[v.name,u.title(h)],"house")
 	_text(page,("首都" if h==v.center else "聚落")+"   "+_coord(h),522,20,187,48,17,SOFT,true,true)
-	var boxes:=[["本地人口",n],["床位",u.beds(c,v)],["住宅",c.houses],["农田",c.farms],["发展条件","%d / 100"%c.score]]
+	var boxes:=[["本地人口",n],["床位",u.beds(c,v)+c.get("legacy",0)],["住宅栋数",c.houses+c.get("infill",0)],["农田",c.farms],["发展条件","%d / 100"%c.score]]
 	for i in boxes.size():
 		var box:=_box(page,32+165*i,107,156,98,NIGHT,14)
 		_text(box,boxes[i][0],0,9,156,30,16,SOFT,true,true)
@@ -697,9 +696,10 @@ func _town(h:int):
 	var unique:String=("  ·  双重城墙" if tier==4 else "  ·  城墙") if c.wall else ""
 	for id in c.get("special",{}).values():unique+=" · "+u.MONUMENTS[id]
 	_fit(block,u.center(h,v)+unique,21,8,770,36,20,MINT,true)
+	if c.get("legacy",0)>0:_fit(block,"旧居过渡床位 %d · 新房完工后逐步替换"%c.legacy,21,47,770,33,17,GOLD)
 	var shore:="河流" if c.water else ("沿海" if c.shore or c.port else "内陆")
 	if c.port:shore+=" · 港口"
-	_text(block,"%s     畅通方向 %d / 4     林木 %d     矿岩 %d     沃土 %d 格"%[shore,c.roads,c.timber,c.ore,c.soil],21,47,778,33,17)
+	if not c.get("legacy",0):_text(block,"%s     畅通方向 %d / 4     林木 %d     矿岩 %d     沃土 %d 格"%[shore,c.roads,c.timber,c.ore,c.soil],21,47,778,33,17)
 	_text(block,"近期贸易 %d / 24     商铺与工坊 %d     科技 %d 项     农田产量 ×%d     %s"%[roundi(c.trade),c.shops,v.techs.size(),u.YIELD[tier],"战争中" if not v.wars.is_empty() else "和平时期"],21,82,778,33,17,SOFT)
 	var market:=_box(page,32,367,816,78,NIGHT,14)
 	if valid:
@@ -718,7 +718,7 @@ func _town(h:int):
 		next="发展为%s    %d%%"%[u.NAMES[tier+1],c.progress]
 		detail="人口 %d / %d    发展条件 %d / %d    木材 %d / %d"%[n,u.MIN_POP[tier],c.score,u.MIN_SCORE[tier],maxi(0,v.wood-world._committed_wood(v)),u.COST[tier]]
 		if v.hunger or v.stress or v.food<8:detail+="    等待粮食与承载恢复"
-		elif c.houses<2+tier or c.farms<2:detail+="    需 %d 栋住宅和 2 块田"%(2+tier)
+		elif c.houses<2+tier or c.farms<2:detail+="    需 %d 格宅地和 2 块田"%(2+tier)
 		elif tier>=1 and "木工" not in v.techs:detail+="    等待木工"
 		elif tier>=2 and "文字" not in v.techs:detail+="    等待文字"
 		elif tier==3 and ("城防" not in v.techs or c.towers==0):detail+="    需要城防与哨塔"
@@ -768,7 +768,7 @@ func _nation(id: int) -> void:
 	for i in 6:
 		var x := 345+i*119
 		_text(hero,["人口","聚落","住房","农田","粮食","木材"][i],x,14,114,34,16,SOFT,true,true)
-		_text(hero,str([v.pop,v.towns,v.houses,v.farms,v.food,v.wood][i]),x,47,114,48,25,CREAM,true,true)
+		_text(hero,str([v.pop,v.towns,v.houses+v.get("infill",0),v.farms,v.food,v.wood][i]),x,47,114,48,25,CREAM,true,true)
 	_text(page,"政体与信仰",33,228,330,42,20,MINT,true)
 	var court := _box(page,32,279,347,222,NIGHT)
 	for i in 5:
@@ -1190,7 +1190,7 @@ func _realm(id:int, hero:Control) -> void:
 		var x := 21+141*(i%3)
 		var y := 106+43*floori(i/3.)
 		_text(government,["住房","农田","仓库","粮食","木材","哨塔"][i],x,y,45,40,15,SOFT)
-		_fit(government,str([v.houses,v.farms,v.barns,v.food,v.wood,v.towers][i]),x+49,y,80,40,17,CREAM,true)
+		_fit(government,str([v.houses+v.get("infill",0),v.farms,v.barns,v.food,v.wood,v.towers][i]),x+49,y,80,40,17,CREAM,true)
 
 func _mark_hub(index:int) -> void:
 	if is_instance_valid(territory_chart):

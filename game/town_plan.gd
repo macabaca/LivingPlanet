@@ -4,6 +4,9 @@ extends RefCounted
 var plots:={}
 var core:={}
 var streets:={}
+var links:={}
+var anchors:={}
+var _curbs:={}
 var edges:Array[Vector2i]=[]
 var districts:={}
 var gates:={}
@@ -73,6 +76,36 @@ func _init(s,hub:int,stage:int):
 			_lane(s,row,j>=2)
 			if tier==4:_lane(s,row+signi(row)*3,j>=2)
 
+	# Shift the centreline off the coarse cell centres. Smooth bends while
+	# keeping the four gate crossings and the market in their original cells.
+	for i in streets:
+		var v:=Vector2.ZERO
+		for j in links[i]:v+=delta_to(s,i,j)
+		var q:=delta_to(s,h,i)
+		var drift:=Vector2(sin(q.y*1.27+phase),cos(q.x*.94+phase))*.136
+		anchors[i]=Vector2.ZERO if i==h or not plots.has(i) else (v*.22+drift).limit_length(.32)
+
+func delta_to(s,a:int,b:int)->Vector2:
+	var w:int=s.SIZE
+	return Vector2(posmod(b%w-a%w+w/2,w)-w/2,b/w-a/w)
+
+# Street segments in the parcel's own tangent plane, also at the seam.
+func curbs(s,i:int)->Array:
+	if _curbs.has(i):return _curbs[i]
+	var parts:=[]
+	for n in [i,s._offset(i,0,1),s._offset(i,-1,0),s._offset(i,0,-1),s._offset(i,1,0)]:
+		if not links.has(n):continue
+		var a:Vector2=delta_to(s,i,n)+anchors[n]
+		for j in links[n]:
+			if j==i or (n!=i and delta_to(s,i,j).length_squared()>2.):continue
+			var b:Vector2=delta_to(s,i,j)+anchors[j]
+			parts.append([a,b])
+	if parts.is_empty():
+		var toward:=delta_to(s,i,h).normalized()
+		parts.append([toward,toward])
+	_curbs[i]=parts
+	return parts
+
 func _bend(n:int,axis:int)->int:
 	return (1 if key&(1<<(15+axis)) else -1)*int(n>0)
 
@@ -101,6 +134,10 @@ func _join(a:int,b:int,grade:int):
 	streets[a]=maxi(streets.get(a,0),grade)
 	streets[b]=maxi(streets.get(b,0),grade)
 	edges.append(Vector2i(a,b))
+	if not links.has(a):links[a]=[]
+	if not links.has(b):links[b]=[]
+	links[a].append(b)
+	links[b].append(a)
 
 func frontage(s,i:int)->bool:
 	for j in s._neighbors(i):

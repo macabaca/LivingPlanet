@@ -741,6 +741,8 @@ func _cancel(p: Dictionary) -> void:
 		v.build=v.projects.size()
 		p.build=0
 		p.erase("project")
+		p.erase("addition")
+		p.erase("address")
 	p.active = false
 	p.route.clear()
 	p.wait = 0
@@ -1099,7 +1101,8 @@ func _build_work(p: Dictionary, v: Dictionary, home:int=-1) -> bool:
 	var best:=-INF
 	var chosen:=-1
 	var options:=0
-	for attempt in (26 if kind==7 else 44):
+	var address:=Vector3.INF
+	for attempt in (26 if kind==7 else 56):
 		var dx:=_rng.randi_range(-r,r)
 		var dz:=_rng.randi_range(-r,r)
 		var dist:=dx*dx+dz*dz
@@ -1109,37 +1112,48 @@ func _build_work(p: Dictionary, v: Dictionary, home:int=-1) -> bool:
 		if kind in [4,5,6,8] and (dist>r*r or dist==0):continue
 		var i:=_offset(hub,dx,dz)
 		if i<0 or (kind!=7 and territory[i]!=p.clan): continue
-		if _distance_sq(at,i)>(1156 if kind==7 else 256) or not _site(i,kind): continue
+		if _distance_sq(at,i)>(1156 if kind==7 else 256):continue
+		var infill:bool=kind==4 and objects[i]==4 and urban.infill_allowed(self,i,hub,p.clan)
+		if not infill and not _site(i,kind):continue
 		var rating:=_site_quality(i,kind,at)
 		if layout:
 			if kind==3:
 				if layout.plots.has(i):rating-=75.
 				if layout.streets.has(i):rating-=40.
 			else:
-				if layout.streets.has(i):continue
+				if layout.streets.has(i) and kind!=4 and kind!=8:continue
 				if kind==8:
-					if not layout.plots.has(i) or not layout.frontage(self,i):continue
+					if not layout.plots.has(i) or (not layout.streets.has(i) and not layout.frontage(self,i)):continue
 					if tier==4 and not layout.core.has(i):rating+=4.
 				if not layout.plots.has(i):rating-=28.
-				if layout.frontage(self,i):rating+=2.
+				if layout.frontage(self,i):rating+=3.
+				if layout.streets.has(i):rating+=3.5
+				rating+=minf(5.,urban.walking.get(i,0)*.3)
+				if infill:rating+=3.5 if tier>=2 else -3.
 				rating+=float(absi(hash(Vector2i(seed_value,i)))%240)*.013
 		if kind==4:
-			rating-=dist*.13+abs(elevation[i]-elevation[hub])*1.2
-			if tier>=3:rating+=minf(4.,dist*.18)
+			rating-=dist*.28+abs(elevation[i]-elevation[hub])*1.2
+			if tier>=3:rating+=minf(2.,dist*.04)
 			if tier>=1:
 				for edge in _neighbors(i):
-					if objects[edge]==4:rating+=1.5
+					if objects[edge] in [4,8]:rating+=2.25
 		if kind==3:
 			if layout.plots.has(i) and tier>=2:continue
 			for edge in _neighbors(i):
 				if objects[edge]==3:rating+=2.0
 		if rating>best:
+			if kind==4 or kind==8:
+				var proposed:Vector3=urban.address(self,hub,i)
+				if proposed==Vector3.INF:continue
+				address=proposed
 			best=rating
 			chosen=i
 		options+=1
-		if options>=5:break
+		if options>=(10 if kind in [4,8] and tier>=2 else 5):break
 	if chosen<0 or not _path(p,"pioneer" if kind==7 else "house",chosen): return false
 	p.build=kind
+	if address!=Vector3.INF:p.address=address
+	if kind==4 and objects[chosen]==4:p.addition=true
 	p.project=hub
 	v.projects[hub]=p.id
 	v.pending_units[kind]=v.pending_units.get(kind,0)+1
@@ -1225,10 +1239,16 @@ func _finish(p: Dictionary) -> void:
 	var v: Dictionary = villages[p.clan]
 	match p.job:
 		"house", "pioneer":
-			if (v.wood>=BUILD_COST[p.build] and (p.build==7 or territory[i]==p.clan)
-					and _population.can_complete(v,p.clan,p.build) and _site(i,p.build,p.id)):
+			var addition:bool=p.get("addition",false)
+			var valid:bool=urban.infill_allowed(self,i,p.project,p.clan,p.id) if addition else _site(i,p.build,p.id)
+			if (valid and v.wood>=BUILD_COST[p.build] and (p.build==7 or territory[i]==p.clan)
+					and _population.can_complete(v,p.clan,p.build)):
 				v.wood -= BUILD_COST[p.build]
-				_set_object(i, p.build, p.clan)
+				if addition:
+					urban.add_home(self,i,p.address)
+				else:
+					_set_object(i, p.build, p.clan)
+					if p.has("address"):urban.fronts[i]=PackedVector3Array([p.address])
 				if p.build == 7:
 					urban.settle(self,p,i)
 					civil.record(self,[p.clan],"%s建成第%d座聚落" % [v.name, v.towns])
@@ -1492,7 +1512,7 @@ func describe(cell: int) -> String:
 func dump(clone:bool=true) -> Dictionary:
 	var census := []
 	for group in members: census.append(group.keys())
-	var state := {"version":6, "settlements":urban.sites, "regrowth":_regrowth, "navy":navy.dump(), "census":census, "geo":geo, "settings":settings, "seed":seed_value, "random":_rng.state, "ticks":_ticks, "carry":_carry,
+	var state := {"version":7, "fronts":urban.fronts, "footfall":urban.walking, "settlements":urban.sites, "regrowth":_regrowth, "navy":navy.dump(), "census":census, "geo":geo, "settings":settings, "seed":seed_value, "random":_rng.state, "ticks":_ticks, "carry":_carry,
 		"uid":_uid, "elevation":elevation, "objects":objects, "owners":owners, "people":people,
 		"animals":animals, "villages":villages, "events":events, "fields":_fields, "reserved":_reserved}
 	# The streaming writer holds the simulation paused for the view's lifetime.
@@ -1569,5 +1589,8 @@ func restore(data: Dictionary, clone:bool=true) -> void:
 			_hub_bins[b][hub] = true
 	navy.restore(self,state.get("navy",{}))
 	if not state.has("navy"): navy.prepare(self)
+	urban.fronts=state.get("fronts",{})
+	urban.walking=state.get("footfall",{})
 	urban.load_sites(self,state.get("settlements",{}),not state.has("settlements"))
+	if not state.has("fronts"):urban.import_housing(self)
 	_rebuild_claims()

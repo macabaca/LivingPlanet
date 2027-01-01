@@ -39,32 +39,61 @@ static func _hip(p,base:Vector3,x:float,z:float,height:float,roof:Color):
 	p.face([d,a,l],roof.darkened(.09))
 	p.beam(l,r,.048,roof.lightened(.15))
 
-static func homes(style:int):
+# Narrow gables, plaster between timber posts and a roof pitched across
+# the short axis. Windows and projecting eaves disappear at distance.
+static func homes(style:int,far:=false):
 	var p=Stone.new()
-	var high:=style>=2
-	var roof:Color=[TILE,GREEN,SLATE,TILE,GREEN,SLATE,TILE][style]
-	var floors:=mini(4,2+style/2)
-	var height:=.29*floors+.12
-	var plaster:Color=[IVORY,MILK,CHALK,IVORY,MILK,CHALK,IVORY][style]
-	p.box(Vector3(0,-.05,0),Vector3(.82,.29,.76),BASE)
-	p.box(Vector3(0,height/2,0),Vector3(.72,height,.63),plaster)
-	for j in floors:
-		var level:=.11+.29*j
-		p.box(Vector3(0,level,0),Vector3(.76,.045,.67),BEAM if not high else BASE)
-		for x in [-.226,0.,.226]:
-			var front:bool=j==0 and x==0.
-			p.box(Vector3(x,level+.14,.318),Vector3(.132,.255 if front else .161,.024),BEAM if front else IRON)
-			if not front:p.box(Vector3(x,level+.155,.334),Vector3(.082,.096,.014),GLASS if (j+style)%3 else DYE)
-		p.box(Vector3(.361,level+.147,0),Vector3(.02,.155,.118),IRON)
-		p.box(Vector3(-.361,level+.147,0),Vector3(.02,.155,.118),IRON)
-	p.box(Vector3(0,.385,.39),Vector3(.54,.045,.2),DYE,Basis(Vector3.RIGHT,.24))
-	_hip(p,Vector3.UP*height,.45,.416,.275,roof)
-	p.box(Vector3(-.221,height+.181,-.144),Vector3(.124,.395,.127),CHALK)
-	p.box(Vector3(-.221,height+.39,-.144),Vector3(.151,.059,.156),BEAM)
-	if high:
-		p.box(Vector3(0,height+.084,.255),Vector3(.239,.164,.134),MILK)
-		_hip(p,Vector3(0,height+.17,.255),.153,.13,.08,roof)
-		p.box(Vector3(0,height+.09,.33),Vector3(.091,.121,.022),IRON)
+	var roof:Color=[Color("bc743b"),Color("807345"),Color("315855"),Color("9e462e"),Color("3f526a"),Color("376559"),Color("a64d32")][style]
+	var wall:Color=[IVORY,CHALK,MILK,IVORY,CHALK,Color("dfbe88"),MILK][style]
+	var floors:=1+int(style>=2)+int(style>=5)
+	var top:=.083+.261*floors
+	var w:=.392+.016*(style%4)
+	var d:=.335+.02*(style%3)
+	if not far:
+		p.box(Vector3(0,-.019,.06),Vector3(1.048,.073,.967),Color("c7aa83") if style<2 else Color("c6b399"))
+		if style<2:
+			for j in 3:
+				p.box(Vector3(-.49,.106,-.38+.246*j),Vector3(.035,.245,.035),BEAM)
+			p.box(Vector3(-.49,.144,-.14),Vector3(.025,.048,.53),Color("8e6039"))
+	p.box(Vector3(0,-.042,0),Vector3(2*w,.182,2*d),BASE)
+	p.box(Vector3.UP*top*.5,Vector3(w*1.81,top,d*1.76),wall)
+	_hip(p,Vector3.UP*top,w+.026,d+.02,.29+style%2*.069,roof)
+	if far:return p
+	for side in [-1,1]:
+		p.box(Vector3(side*w*.91,top*.5,0),Vector3(.028,top,.039),BEAM)
+		for z in [-1,1]:
+			p.box(Vector3(w*.876*side,top*.5,d*.855*z),Vector3(.05,top,.05),BEAM)
+	for level in floors:
+		var y:=.095+.261*level
+		p.box(Vector3(0,y,0),Vector3(w*1.9,.037,d*1.85),BEAM)
+		for side in [-1,1]:
+			var z:float=d*.892*side
+			for x in [-1,0,1]:
+				var at:=Vector3(w*.56*x,y+.125,z)
+				if not level and x==0 and side>0:
+					p.box(at,Vector3(.158,.253,.038),BEAM)
+					p.box(at+Vector3(.044,-.024,.024),Vector3(.029,.029,.023),GOLD)
+					continue
+				if x==0:continue
+				p.box(at,Vector3(.138,.164,.028),IRON)
+				p.box(at+Vector3(0,.015,.021*side),Vector3(.094,.101,.018),GLASS if (side+level+style)%3 else DYE)
+				if level and side>0:
+					p.beam(Vector3(w*.82*x,y,z+.02),Vector3(w*.28*x,y+.239,z+.02),.028,BEAM)
+			for end in [-1,1]:
+				p.box(Vector3(w*.92*side,y+.14,d*.43*end),Vector3(.019,.127,.097),IRON)
+	if style in [2,5,6]:
+		for j in 5:
+			p.box(Vector3((j-2)*.105,.366,d+.031),Vector3(.105,.036,.181),MILK if j%2 else DYE,Basis(Vector3.RIGHT,.28))
+	else:
+		p.box(Vector3(0,.361,d+.02),Vector3(.257,.041,.171),roof,Basis(Vector3.RIGHT,.24))
+	if style!=1:
+		var chimney:=Vector3(w*.46,top+.276,-d*.32)
+		p.box(chimney,Vector3(.11,.42,.105),Color("975039"))
+		p.box(chimney+Vector3.UP*.216,Vector3(.144,.061,.142),CHALK)
+	if style in [3,4,5]:
+		p.box(Vector3(0,top+.156,d*.62),Vector3(.204,.158,.144),wall)
+		_hip(p,Vector3(0,top+.233,d*.62),.135,.11,.111,roof)
+		p.box(Vector3(0,top+.159,d*.62+.077),Vector3(.079,.09,.024),IRON)
 	return p
 
 static func market():
@@ -102,9 +131,23 @@ static func hall():
 	_spire(p,Vector3(0,1.81,.216),.44,.65,GREEN)
 	return p
 
+static func _stall(p,at:Vector3,color:Color):
+	p.box(at+Vector3.UP*.16,Vector3(.41,.21,.207),BEAM)
+	for x in [-.19,.19]:
+		p.box(at+Vector3(x,.226,.061),Vector3(.022,.458,.025),BEAM)
+	for j in 5:
+		var band:Color=MILK if j%2 else color
+		p.box(at+Vector3((j-2)*.093,.483,0),Vector3(.093,.034,.295),band,Basis(Vector3.RIGHT,.34))
+		p.box(at+Vector3((j-2)*.093,.402,.137),Vector3(.093,.068,.026),band)
+	for j in 3:
+		p.box(at+Vector3((j-1)*.115,.298,.012),Vector3(.102,.061,.13),[TILE,GOLD,GREEN][j])
+
 static func castle():
 	var p=Stone.new()
 	p.box(Vector3(0,-.03,0),Vector3(1.64,.37,1.52),BASE)
+	p.box(Vector3(0,.005,.243),Vector3(1.819,.126,1.734),Color("c9b598"))
+	_stall(p,Vector3(-.462,.06,.878),TILE)
+	_stall(p,Vector3(.462,.06,.878),GREEN)
 	p.box(Vector3(0,.51,0),Vector3(1.19,.82,1.15),CHALK)
 	p.box(Vector3(0,1.25,-.156),Vector3(.866,1.12,.739),IVORY)
 	for y in [1.,1.75]:p.box(Vector3(0,y,-.156),Vector3(.93,.106,.825),BASE)
@@ -213,8 +256,8 @@ static func rampart(style:int):
 
 static func street(main:bool):
 	var p=Stone.new()
-	var width:=.51 if main else .25
-	p.box(Vector3(0,-.019,0),Vector3(1.07,.042,width),Color("c5b79d") if main else Color("d6b68a"))
+	var width:=.49 if main else .327
+	p.box(Vector3(0,-.019,0),Vector3(1.07,.042,width),Color("b6a890") if main else Color("ac8155"))
 	if main:
 		for side in [-1,1]:p.box(Vector3(0,.009,side*width*.48),Vector3(1.02,.037,.049),CHALK)
 		for x in [-.317,0.,.317]:p.box(Vector3(x,.005,0),Vector3(.016,.009,.445),Color("897d72"))
@@ -238,6 +281,7 @@ static func shop(style:int):
 	var p=Stone.new()
 	var roof:Color=[TILE,SLATE,GREEN,TILE][style]
 	var high:=1.026 if style==2 else .635
+	p.box(Vector3(0,-.018,.075),Vector3(1.181,.091,1.16),Color("c0b194"))
 	p.box(Vector3(0,-.031,0),Vector3(.891,.208,.835),CHALK)
 	p.box(Vector3(0,high*.5,-.084),Vector3(.724,high,.551),IVORY if style!=1 else CHALK)
 	p.box(Vector3(0,.117,-.084),Vector3(.758,.098,.575),BEAM)
