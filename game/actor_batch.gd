@@ -205,7 +205,7 @@ func _plan(slice:int,s,last:int,stride:int,count:int,outputs:Array) -> void:
 			for n in consumed: route.pop_back()
 			if route.is_empty():
 				var noise:int=(p.id*1597334677+seedpart)&0xffffffff
-				p.wait=28 if p.build else (21+noise%28 if p.job=="walk" else 4+noise%12)
+				p.wait=s.BUILD_TICKS if p.build else (21+noise%28 if p.job=="walk" else 4+noise%12)
 		if clan<0: plans.append(Vector4i(index,TRACK,0,0))
 	outputs[slice]=plans
 
